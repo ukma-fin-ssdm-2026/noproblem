@@ -61,7 +61,7 @@ export function renameDocument(documentId, title) {
 /**
  * Loads one active document by its identifier.
  * @param {number} documentId
- * @returns {Promise<object>}
+ * @returns {Promise<{id: number, title: string, access_mode: string, my_role: "owner"|"editor"|"guest"}>}
  */
 export function getDocument(documentId) {
   return request(`/documents/${documentId}`, { authenticated: true });

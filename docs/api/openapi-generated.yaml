@@ -236,7 +236,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DocumentResponse'
+                $ref: '#/components/schemas/DocumentDetailResponse'
         '401':
           description: 'Не автентифіковано: відсутній або недійсний токен.'
           content:
@@ -2366,6 +2366,53 @@ components:
       type: object
       title: DocumentCreate
       description: Поля для створення документа.
+    DocumentDetailResponse:
+      properties:
+        id:
+          type: integer
+          title: Id
+          description: Унікальний ідентифікатор документа.
+          examples:
+          - 1
+        title:
+          type: string
+          title: Title
+          description: Назва документа.
+          examples:
+          - Нотатки команди
+        access_mode:
+          $ref: '#/components/schemas/src__api__documents__AccessMode'
+          description: Режим доступу до документа.
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: Час створення документа в UTC.
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+          description: Час останньої зміни документа в UTC.
+        deleted_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Deleted At
+          description: Час переміщення документа до кошика; null для активного документа.
+        my_role:
+          $ref: '#/components/schemas/Role'
+          description: Роль поточного користувача в документі.
+      type: object
+      required:
+      - id
+      - title
+      - access_mode
+      - created_at
+      - updated_at
+      - my_role
+      title: DocumentDetailResponse
+      description: Документ разом із роллю поточного користувача.
     DocumentLink:
       properties:
         document_id:

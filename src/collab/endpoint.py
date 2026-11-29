@@ -170,7 +170,7 @@ async def _authenticate(
         return None
 
     access: AccessService = websocket.app.state.access
-    role = await asyncio.to_thread(document_role, access, user.id, document_id)
+    role = await asyncio.to_thread(access.document_role, user.id, document_id)
     return user, role
 
 
@@ -188,17 +188,6 @@ async def _reject(websocket: WebSocket, reason: str) -> None:
         websocket.url.path,
     )
     await websocket.close(code=CLOSE_UNAUTHENTICATED)
-
-
-def document_role(
-    access: AccessService, user_id: UUID, document_id: int
-) -> Role:
-    """Роль користувача в документі (за умови, що VIEW у нього є)."""
-    if access.has_permission(user_id, document_id, Action.MANAGE_ACCESS):
-        return Role.OWNER
-    if access.has_permission(user_id, document_id, Action.EDIT):
-        return Role.EDITOR
-    return Role.GUEST
 
 
 async def _join(session: _Session) -> None:
