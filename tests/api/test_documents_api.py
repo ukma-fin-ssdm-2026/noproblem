@@ -139,6 +139,45 @@ def test_prototype_story(client: TestClient) -> None:
     assert client.get(paragraph, headers=andrii).status_code == 403
 
 
+def test_document_response_includes_current_users_role(
+    client: TestClient,
+) -> None:
+    owner = sign_up(client, "owner-role@example.com", "Власник")
+    editor = sign_up(client, "editor-role@example.com", "Редактор")
+    guest = sign_up(client, "guest-role@example.com", "Гість")
+    doc = create_document(client, owner, "Ролі")
+    document_url = f"{API}/documents/{doc}"
+    members_url = f"{document_url}/access"
+
+    assert client.get(document_url, headers=owner).json()["my_role"] == "owner"
+    assert client.get(members_url, headers=owner).status_code == 200
+
+    grant_url = f"{API}/documents/{doc}/access"
+    assert (
+        client.put(
+            grant_url,
+            json={"email": "editor-role@example.com", "role": "editor"},
+            headers=owner,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(document_url, headers=editor).json()["my_role"] == "editor"
+    )
+    assert client.get(members_url, headers=editor).status_code == 403
+
+    assert (
+        client.put(
+            grant_url,
+            json={"email": "guest-role@example.com", "role": "guest"},
+            headers=owner,
+        ).status_code
+        == 200
+    )
+    assert client.get(document_url, headers=guest).json()["my_role"] == "guest"
+    assert client.get(members_url, headers=guest).status_code == 403
+
+
 def test_without_token_documents_are_closed(client: TestClient) -> None:
     assert client.get(f"{API}/documents").status_code == 401
 

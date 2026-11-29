@@ -30,7 +30,7 @@ from src.api.common import (
     VALIDATION_ERROR_RESPONSE,
     ApiError,
 )
-from src.api.security import require_user
+from src.api.security import get_access, require_user
 from src.documents.errors import (
     DocumentNotFoundError,
     DocumentNotInTrashError,
@@ -43,7 +43,7 @@ from src.documents.errors import (
 )
 from src.documents.models import Document, Paragraph
 from src.documents.service import DocumentService
-from src.iam import UserView
+from src.iam import AccessService, Role, UserView
 
 
 class AccessMode(str, Enum):
@@ -98,6 +98,14 @@ class DocumentResponse(BaseModel):
             "Час переміщення документа до кошика; null для активного "
             "документа."
         ),
+    )
+
+
+class DocumentDetailResponse(DocumentResponse):
+    """Документ разом із роллю поточного користувача."""
+
+    my_role: Role = Field(
+        description="Роль поточного користувача в документі."
     )
 
 
@@ -266,6 +274,7 @@ def get_document_service(request: Request) -> DocumentService:
 
 
 Documents = Annotated[DocumentService, Depends(get_document_service)]
+Access = Annotated[AccessService, Depends(get_access)]
 
 
 def document_response(document: Document) -> DocumentResponse:
@@ -522,7 +531,7 @@ def list_trash(
 
 @router.get(
     "/documents/{document_id}",
-    response_model=DocumentResponse,
+    response_model=DocumentDetailResponse,
     summary="Отримати документ",
     description="Повертає активний документ за його ідентифікатором.",
     response_description="Знайдений документ.",
@@ -533,10 +542,15 @@ def list_trash(
 )
 def read_document(
     service: Documents,
+    access: Access,
     document_id: Annotated[int, DOCUMENT_PATH_ID],
     user: CurrentUser,
-) -> DocumentResponse:
-    return document_response(service.get(user.id, document_id))
+) -> DocumentDetailResponse:
+    document = service.get(user.id, document_id)
+    return DocumentDetailResponse(
+        **document_response(document).model_dump(),
+        my_role=access.document_role(user.id, document_id),
+    )
 
 
 @router.put(

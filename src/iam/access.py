@@ -103,6 +103,14 @@ class AccessService:
         access = self._access.get(document_id, user_id)
         return access is not None and access.allows(action)
 
+    def document_role(self, user_id: UUID, document_id: int) -> Role:
+        """Роль користувача в документі (за умови, що VIEW у нього є)."""
+        if self.has_permission(user_id, document_id, Action.MANAGE_ACCESS):
+            return Role.OWNER
+        if self.has_permission(user_id, document_id, Action.EDIT):
+            return Role.EDITOR
+        return Role.GUEST
+
     def check(self, user_id: UUID, document_id: int, action: Action) -> None:
         """Пропускає дію або кидає ``AccessDeniedError`` (403).
 

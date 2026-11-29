@@ -20,11 +20,7 @@ from typing import Any
 from uuid import UUID
 
 from src.collab.connections import ConnectionManager, close_quietly
-from src.collab.endpoint import (
-    CLOSE_FORBIDDEN,
-    CLOSE_NOT_FOUND,
-    document_role,
-)
+from src.collab.endpoint import CLOSE_FORBIDDEN, CLOSE_NOT_FOUND
 from src.collab.locks import LockManager
 from src.iam import AccessService, Action, Role
 
@@ -116,7 +112,7 @@ class CollabEvents:
         """Роль користувача або ``None``, якщо доступу немає зовсім."""
         if not self._access.has_permission(user_id, document_id, Action.VIEW):
             return None
-        return document_role(self._access, user_id, document_id)
+        return self._access.document_role(user_id, document_id)
 
     # -- Міст потоків -----------------------------------------------------
 

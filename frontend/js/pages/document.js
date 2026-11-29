@@ -280,7 +280,7 @@ async function loadDocument(user) {
     const documentInfo = await getDocument(documentId);
     const [paragraphResponse, access] = await Promise.all([
       listParagraphs(documentId),
-      loadAccess(user),
+      loadAccess(documentInfo),
     ]);
     currentDocument = documentInfo;
     currentRole = access.role;
@@ -306,19 +306,21 @@ async function loadDocument(user) {
   }
 }
 
-async function loadAccess(user) {
+async function loadAccess(documentInfo) {
+  const role = documentInfo.my_role?.toLocaleLowerCase("uk-UA") ?? null;
+  if (role !== "owner") {
+    return { role, members: null };
+  }
+
   try {
     const response = await getDocumentMembers(documentId);
-    const member = response.members.find(
-      (item) => item.email.toLocaleLowerCase("uk-UA") === user.email.toLocaleLowerCase("uk-UA"),
-    );
     return {
-      role: member?.role?.toLocaleLowerCase("uk-UA") ?? null,
+      role,
       members: response.members,
     };
   } catch (error) {
     if (error instanceof ApiError && error.status === 403) {
-      return { role: null, members: null };
+      return { role, members: null };
     }
     throw error;
   }
