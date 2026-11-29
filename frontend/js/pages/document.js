@@ -18,6 +18,7 @@ import {
 } from "../api/documents.js";
 import { ApiError } from "../api/client.js";
 import { DocumentSaveQueue } from "../core/document-save-queue.js";
+import { ParagraphLocks } from "../core/paragraph-locks.js";
 import { setProfile, setupLogout, showToast } from "../core/app-shell.js";
 import { requireAuthenticatedUser } from "../core/guard.js";
 import { CollabClient } from "../core/collab-client.js";
@@ -127,7 +128,23 @@ let selectedParagraph = null;
 let retryLoad = loadDocument;
 let collabClient = null;
 const collabPresence = new Map();
-const saveQueue = new DocumentSaveQueue({ onState: showSaveState });
+const saveQueue = new DocumentSaveQueue({
+  onState: (state, error) => {
+    showSaveState(state, error);
+    if (state === "saved") {
+      paragraphLocks.releasePendingAfterSave();
+    }
+  },
+});
+const paragraphLocks = new ParagraphLocks({
+  root: elements.paragraphList,
+  getCanEdit: () => canEdit,
+  getClient: () => collabClient,
+  getPresenceName: (userId) => collabPresence.get(userId)?.name,
+});
+const paragraphEditTimers = new Map();
+const paragraphEditLastSentAt = new Map();
+const LIVE_EDIT_INTERVAL_MS = 200;
 
 elements.searchForm.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -145,6 +162,9 @@ elements.documentTitle.addEventListener("blur", () => {
   void saveQueue.flush("title");
 });
 elements.paragraphList.addEventListener("input", onParagraphInput);
+elements.paragraphList.addEventListener("focusin", (event) => {
+  paragraphLocks.focusIn(event);
+});
 elements.paragraphList.addEventListener("focusout", onParagraphFocusOut);
 elements.paragraphList.addEventListener("click", onParagraphAction);
 elements.addParagraph.addEventListener("click", addParagraph);
@@ -534,11 +554,12 @@ function startCollabClient() {
           userId: user.user_id,
           name: typeof user.name === "string" && user.name.trim()
             ? user.name
-            : "Користувач",
+            : "інший користувач",
         });
       }
     }
     renderCollabPresence();
+    paragraphLocks.welcome(collabClient.locks);
   });
 
   collabClient.on("presence", (presence) => {
@@ -550,7 +571,7 @@ function startCollabClient() {
         userId: presence.user_id,
         name: typeof presence.name === "string" && presence.name.trim()
           ? presence.name
-          : "Користувач",
+          : "інший користувач",
       });
     } else if (presence.status === "left") {
       collabPresence.delete(presence.user_id);
@@ -559,7 +580,56 @@ function startCollabClient() {
   });
 
   collabClient.on("state", (state) => {
+    paragraphLocks.setOnline(state === "online");
     renderCollabState(state);
+  });
+
+  collabClient.on("lock.changed", (message) => {
+    paragraphLocks.lockChanged(message);
+  });
+  collabClient.on("lock.granted", (message) => {
+    paragraphLocks.lockGranted(message);
+  });
+  collabClient.on("lock.denied", (message) => {
+    paragraphLocks.lockDenied(message);
+  });
+  collabClient.on("paragraph.updated", (message) => {
+    if (
+      !Number.isSafeInteger(message?.paragraph_id) ||
+      typeof message.content !== "string"
+    ) {
+      return;
+    }
+    const paragraph = currentDocument?.paragraphs?.find(
+      (item) => item.id === message.paragraph_id,
+    );
+    if (!paragraph) {
+      return;
+    }
+    const textarea = elements.paragraphList.querySelector(
+      `textarea[data-paragraph-id="${message.paragraph_id}"]`,
+    );
+    if (
+      textarea === document.activeElement &&
+      paragraphLocks.isLocallyGranted(message.paragraph_id)
+    ) {
+      return;
+    }
+    paragraph.content = message.content;
+    if (textarea) {
+      textarea.value = message.content;
+    }
+  });
+  collabClient.on("error", (message) => {
+    console.warn("Помилка протоколу Collab.", message?.code, message?.message);
+    if (message?.code === "lock_required") {
+      const textarea = elements.paragraphList.querySelector(
+        "textarea[data-paragraph-id]:focus",
+      );
+      if (textarea) {
+        paragraphLocks.retryAcquire(Number(textarea.dataset.paragraphId));
+      }
+    }
   });
 
   collabClient.on("close", ({ code }) => {
@@ -610,6 +680,7 @@ function renderParagraphs(paragraphs) {
     fragment.append(createParagraphElement(paragraph, index, paragraphs.length));
   });
   elements.paragraphList.replaceChildren(fragment);
+  paragraphLocks.applyAll();
   elements.paragraphsEmpty.hidden = paragraphs.length !== 0;
   const emptyDescription = elements.paragraphsEmpty.querySelector(".empty-state__description");
   emptyDescription.textContent = canEdit
@@ -635,7 +706,12 @@ function createParagraphElement(paragraph, index, count) {
   textarea.readOnly = !canEdit;
   textarea.setAttribute("aria-label", `Абзац ${index + 1}`);
   textarea.setAttribute("aria-describedby", "format-help");
-  article.append(label, textarea);
+  const lockStatus = document.createElement("span");
+  lockStatus.className = "document-paragraph__lock-status";
+  lockStatus.hidden = true;
+  lockStatus.setAttribute("role", "status");
+  lockStatus.setAttribute("aria-live", "polite");
+  article.append(label, textarea, lockStatus);
 
   if (canEdit) {
     const controls = document.createElement("div");
@@ -648,6 +724,7 @@ function createParagraphElement(paragraph, index, count) {
       paragraph.id,
     );
     moveUp.disabled = index === 0;
+    moveUp.dataset.baseDisabled = String(moveUp.disabled);
     const moveDown = createParagraphAction(
       "↓",
       `Перемістити абзац ${index + 1} нижче`,
@@ -655,6 +732,7 @@ function createParagraphElement(paragraph, index, count) {
       paragraph.id,
     );
     moveDown.disabled = index === count - 1;
+    moveDown.dataset.baseDisabled = String(moveDown.disabled);
     const remove = createParagraphAction(
       "Видалити",
       `Видалити абзац ${index + 1}`,
@@ -662,6 +740,7 @@ function createParagraphElement(paragraph, index, count) {
       paragraph.id,
       "button button--quiet button--small",
     );
+    remove.dataset.baseDisabled = String(remove.disabled);
     controls.append(moveUp, moveDown, remove);
     article.append(controls);
   }
@@ -733,11 +812,12 @@ function onParagraphInput(event) {
         paragraph.content = String(content);
       }
     } catch (error) {
-      handleWriteError(error);
+      handleWriteError(error, paragraphId);
       throw error;
     }
   };
   if (Array.from(value).length > MAX_PARAGRAPH_LENGTH) {
+    cancelParagraphEdit(paragraphId);
     textarea.setAttribute("aria-invalid", "true");
     textarea.setAttribute("aria-describedby", "format-help paragraph-length-error");
     showParagraphLengthError(textarea);
@@ -751,13 +831,105 @@ function onParagraphInput(event) {
   }
   clearParagraphLengthError(textarea);
   saveQueue.set(key, value, save);
+  scheduleParagraphEdit(paragraphId, value);
 }
 
 function onParagraphFocusOut(event) {
   const textarea = event.target.closest("textarea[data-paragraph-id]");
   if (textarea && canEdit) {
-    void saveQueue.flush(paragraphKey(Number(textarea.dataset.paragraphId)));
+    void paragraphLocks.focusOut(
+      textarea,
+      flushParagraphEdit,
+      (paragraphId) => saveQueue.flush(paragraphKey(paragraphId)),
+    ).catch((error) => {
+      console.warn("Не вдалося завершити редагування абзацу.", error);
+    });
   }
+}
+
+function scheduleParagraphEdit(paragraphId, content) {
+  if (
+    !paragraphLocks.isLocallyGranted(paragraphId) ||
+    collabClient?.state !== "online" ||
+    Array.from(content).length > MAX_PARAGRAPH_LENGTH
+  ) {
+    return;
+  }
+  let pending = paragraphEditTimers.get(paragraphId);
+  if (!pending) {
+    pending = {
+      content,
+      timer: null,
+      flushPromise: null,
+      lastSentAt: paragraphEditLastSentAt.get(paragraphId) ?? 0,
+    };
+    paragraphEditTimers.set(paragraphId, pending);
+  } else {
+    pending.content = content;
+  }
+  if (pending.timer !== null || pending.flushPromise) {
+    return;
+  }
+  const delay = Math.max(
+    0,
+    LIVE_EDIT_INTERVAL_MS - (Date.now() - pending.lastSentAt),
+  );
+  pending.timer = window.setTimeout(() => {
+    pending.timer = null;
+    void flushParagraphEdit(paragraphId);
+  }, delay);
+}
+
+function cancelParagraphEdit(paragraphId) {
+  const pending = paragraphEditTimers.get(paragraphId);
+  if (pending?.timer !== null && pending?.timer !== undefined) {
+    window.clearTimeout(pending.timer);
+  }
+  paragraphEditTimers.delete(paragraphId);
+}
+
+function flushParagraphEdit(paragraphId) {
+  const pending = paragraphEditTimers.get(paragraphId);
+  if (!pending) {
+    return Promise.resolve();
+  }
+  if (pending.flushPromise) {
+    return pending.flushPromise;
+  }
+  if (pending.timer !== null) {
+    window.clearTimeout(pending.timer);
+    pending.timer = null;
+  }
+  pending.flushPromise = (async () => {
+    const delay = Math.max(
+      0,
+      LIVE_EDIT_INTERVAL_MS - (Date.now() - pending.lastSentAt),
+    );
+    if (delay > 0) {
+      await new Promise((resolve) => window.setTimeout(resolve, delay));
+    }
+    if (paragraphEditTimers.get(paragraphId) !== pending) {
+      return;
+    }
+    if (
+      paragraphLocks.isLocallyGranted(paragraphId) &&
+      collabClient?.state === "online" &&
+      Array.from(pending.content).length <= MAX_PARAGRAPH_LENGTH
+    ) {
+      if (
+        collabClient.send({
+          type: "paragraph.edit",
+          paragraph_id: paragraphId,
+          content: pending.content,
+        })
+      ) {
+        const sentAt = Date.now();
+        paragraphEditLastSentAt.set(paragraphId, sentAt);
+      }
+    }
+    paragraphEditTimers.delete(paragraphId);
+  })();
+  return pending.flushPromise;
 }
 
 function onParagraphAction(event) {
@@ -1603,6 +1775,7 @@ function setReadOnly(message) {
   elements.paragraphList.querySelectorAll(".document-paragraph__controls").forEach((controls) => {
     controls.remove();
   });
+  paragraphLocks.applyAll();
   elements.readonlyMessage.textContent = message;
   elements.readonlyBanner.hidden = false;
   elements.actions.hidden = true;
@@ -1611,9 +1784,14 @@ function setReadOnly(message) {
   }
 }
 
-function handleWriteError(error) {
+function handleWriteError(error, paragraphId = null) {
   if (error instanceof ApiError && error.status === 403) {
     setReadOnly("Недостатньо прав для редагування. Документ відкрито лише для читання.");
+  } else if (error instanceof ApiError && error.status === 409) {
+    if (Number.isSafeInteger(paragraphId)) {
+      paragraphLocks.markRestConflict(paragraphId);
+      showToast("Цей абзац зараз редагує інший користувач", true);
+    }
   }
 }
 
@@ -1633,10 +1811,15 @@ function showSaveState(state, error) {
     elements.saveStatusText.textContent = "Зміни очікують збереження…";
   } else if (state === "error") {
     elements.saveStatus.classList.add("document-save-status--error");
-    elements.saveStatusText.textContent = error instanceof ApiError
-      ? `${error.message}. Повторимо через 5 секунд.`
-      : "Помилка збереження. Повторимо через 5 секунд.";
-    elements.retrySave.hidden = false;
+    if (error instanceof ApiError && error.status === 409) {
+      elements.saveStatusText.textContent =
+        "Абзац зараз редагує інший користувач. Зміни не збережені.";
+    } else {
+      elements.saveStatusText.textContent = error instanceof ApiError
+        ? `${error.message}. Повторимо через 5 секунд.`
+        : "Помилка збереження. Повторимо через 5 секунд.";
+      elements.retrySave.hidden = false;
+    }
   } else if (state === "validation") {
     elements.saveStatus.classList.add("document-save-status--error");
     elements.saveStatusText.textContent = "Виправте позначене поле. Зміни не збережені.";

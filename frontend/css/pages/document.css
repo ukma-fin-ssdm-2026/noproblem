@@ -919,6 +919,16 @@
   cursor: default;
 }
 
+.document-paragraph__lock-status {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+}
+
+.document-paragraph--locked {
+  border-color: var(--color-border);
+  background: var(--color-background);
+}
+
 .document-paragraph__controls {
   display: flex;
   justify-content: flex-end;
