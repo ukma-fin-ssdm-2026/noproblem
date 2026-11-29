@@ -20,6 +20,9 @@ import { ApiError } from "../api/client.js";
 import { DocumentSaveQueue } from "../core/document-save-queue.js";
 import { setProfile, setupLogout, showToast } from "../core/app-shell.js";
 import { requireAuthenticatedUser } from "../core/guard.js";
+import { CollabClient } from "../core/collab-client.js";
+import { clearSession } from "../core/session.js";
+import { buildLoginUrl } from "../core/return-url.js";
 
 const MAX_TITLE_LENGTH = 100;
 const MAX_PARAGRAPH_LENGTH = 10_000;
@@ -32,6 +35,7 @@ const elements = {
   toolbarTitle: document.querySelector("#toolbar-title"),
   toolbarSubtitle: document.querySelector("#toolbar-subtitle"),
   members: document.querySelector("#document-members"),
+  presence: document.querySelector("#document-presence"),
   documentTitle: document.querySelector("#document-title"),
   titleError: document.querySelector("#title-error"),
   paragraphList: document.querySelector("#paragraph-list"),
@@ -59,6 +63,8 @@ const elements = {
   saveStatus: document.querySelector("#save-status"),
   saveStatusText: document.querySelector("#save-status-text"),
   retrySave: document.querySelector("#retry-save"),
+  collabStatus: document.querySelector("#collab-status"),
+  collabStatusText: document.querySelector("#collab-status-text"),
   actions: document.querySelector("#document-actions"),
   trashDocument: document.querySelector("#trash-document"),
   trashDialog: document.querySelector("#trash-dialog"),
@@ -119,6 +125,8 @@ let noAccessStatus = "requestable";
 let canEdit = false;
 let selectedParagraph = null;
 let retryLoad = loadDocument;
+let collabClient = null;
+const collabPresence = new Map();
 const saveQueue = new DocumentSaveQueue({ onState: showSaveState });
 
 elements.searchForm.addEventListener("submit", (event) => {
@@ -234,6 +242,10 @@ document.querySelectorAll("[data-dialog-close]").forEach((button) => {
   });
 });
 window.addEventListener("beforeunload", warnAboutUnsavedChanges);
+window.addEventListener("pagehide", () => {
+  collabClient?.close();
+  collabClient = null;
+});
 
 void initialize();
 
@@ -282,6 +294,7 @@ async function loadDocument(user) {
       showSaveState("saved");
     }
     elements.editorView.hidden = false;
+    startCollabClient();
   } catch (error) {
     if (error instanceof ApiError && error.status === 403) {
       await loadMyAccessState();
@@ -504,6 +517,89 @@ function renderMembers(members) {
     }
   }
   elements.members.replaceChildren(fragment);
+}
+
+function startCollabClient() {
+  collabClient?.close();
+  collabPresence.clear();
+  collabClient = new CollabClient(documentId);
+
+  collabClient.on("welcome", () => {
+    collabPresence.clear();
+    for (const user of collabClient.users) {
+      if (typeof user?.user_id === "string") {
+        collabPresence.set(user.user_id, {
+          userId: user.user_id,
+          name: typeof user.name === "string" && user.name.trim()
+            ? user.name
+            : "Користувач",
+        });
+      }
+    }
+    renderCollabPresence();
+  });
+
+  collabClient.on("presence", (presence) => {
+    if (typeof presence?.user_id !== "string") {
+      return;
+    }
+    if (presence.status === "joined") {
+      collabPresence.set(presence.user_id, {
+        userId: presence.user_id,
+        name: typeof presence.name === "string" && presence.name.trim()
+          ? presence.name
+          : "Користувач",
+      });
+    } else if (presence.status === "left") {
+      collabPresence.delete(presence.user_id);
+    }
+    renderCollabPresence();
+  });
+
+  collabClient.on("state", (state) => {
+    renderCollabState(state);
+  });
+
+  collabClient.on("close", ({ code }) => {
+    if (code === 4401) {
+      clearSession();
+      location.replace(buildLoginUrl());
+    } else if (code === 4403) {
+      renderNoAccessState("requestable");
+    } else if (code === 4404) {
+      showToast("Документ переміщено в кошик");
+      window.setTimeout(() => location.assign("workspace.html"), 1500);
+    }
+  });
+
+  renderCollabState(collabClient.state);
+}
+
+function renderCollabPresence() {
+  const fragment = document.createDocumentFragment();
+  for (const user of collabPresence.values()) {
+    const isSelf = user.userId === collabClient?.userId;
+    const label = `${user.name}${isSelf ? " (ви)" : ""}`;
+    const avatar = document.createElement("span");
+    avatar.className = "document-presence__avatar";
+    avatar.textContent = initials(user.name);
+    avatar.title = label;
+    avatar.setAttribute("role", "img");
+    avatar.setAttribute("aria-label", label);
+    fragment.append(avatar);
+  }
+  elements.presence.replaceChildren(fragment);
+}
+
+function renderCollabState(state) {
+  const labels = {
+    connecting: "Підключення…",
+    online: "Онлайн",
+    reconnecting: "Перепідключення…",
+    offline: "Немає з'єднання",
+  };
+  elements.collabStatus.dataset.state = state;
+  elements.collabStatusText.textContent = labels[state] ?? labels.offline;
 }
 
 function renderParagraphs(paragraphs) {

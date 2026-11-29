@@ -6,7 +6,7 @@
     <meta name="referrer" content="no-referrer">
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' http://localhost:8000 http://127.0.0.1:8000 https://notely-xf7b.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' http://localhost:8000 http://127.0.0.1:8000 https://notely-xf7b.onrender.com ws://localhost:8000 ws://127.0.0.1:8000 wss://notely-xf7b.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'"
     >
     <title>Документ — NoteLy</title>
     <link rel="stylesheet" href="css/tokens.css">
@@ -65,6 +65,7 @@
             <span class="document-toolbar__subtitle" id="toolbar-subtitle">Завантаження доступу…</span>
           </div>
           <div class="document-toolbar__members" id="document-members" aria-label="Учасники документа"></div>
+          <div class="document-presence" id="document-presence" aria-label="Зараз у документі"></div>
           <button class="button button--secondary document-toolbar__action" id="share-button" type="button" disabled>
             Доступ
           </button>
@@ -83,6 +84,10 @@
             <img src="assets/icon-cloud-check.svg" width="16" height="16" alt="">
             <span id="save-status-text">Завантаження вмісту…</span>
             <button class="button button--quiet button--small document-save-status__retry" id="retry-save" type="button" hidden>Повторити</button>
+          </div>
+          <div class="document-collab-status" id="collab-status" data-state="connecting" role="status" aria-live="polite">
+            <span class="document-collab-status__dot" aria-hidden="true"></span>
+            <span id="collab-status-text">Підключення…</span>
           </div>
           <p class="document-statusbar__details" id="document-access-details"></p>
         </div>
