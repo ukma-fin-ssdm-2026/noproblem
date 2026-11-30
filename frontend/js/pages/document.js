@@ -159,6 +159,7 @@ const FORMAT_TYPES = new Set(["normal", "h1", "bullet", "ordered", "quote"]);
 const DOCUMENT_REFRESH_INTERVAL_MS = 300;
 const pendingDocumentChanges = new Set();
 let documentRefreshTimer = null;
+let formatRefreshTimer = null;
 let documentRefreshInFlight = false;
 let lastDocumentRefreshAt = 0;
 let lastDocumentChangeAt = 0;
@@ -649,7 +650,7 @@ function startCollabClient() {
     formatRefreshTimer = window.setTimeout(() => {
       formatRefreshTimer = null;
       void refreshParagraphChanges();
-    }, FORMAT_REFRESH_INTERVAL_MS);
+    }, DOCUMENT_REFRESH_INTERVAL_MS);
   });
   collabClient.on("error", (message) => {
     console.warn("Помилка протоколу Collab.", message?.code, message?.message);
@@ -731,22 +732,42 @@ function renderParagraphList(paragraphs, preserveExisting) {
   const fragment = document.createDocumentFragment();
   let orderedNumber = 0;
   paragraphs.forEach((paragraph, index) => {
-paragraphs.forEach((paragraph, index) => {
-  if (paragraph.format_type === "ordered") {
-    orderedNumber += 1;
-  } else {
-    orderedNumber = 0;
-  }
-  const article = preserveExisting
-    ? existingArticles.get(paragraph.id) ??
-      createParagraphElement(paragraph, index, paragraphs.length, orderedNumber)
-    : createParagraphElement(paragraph, index, paragraphs.length, orderedNumber);
-  if (preserveExisting && existingArticles.has(paragraph.id)) {
-    updateParagraphElement(article, paragraph, index, paragraphs.length, orderedNumber);
-  }
-  fragment.append(article);
-});
-    
+    if (paragraph.format_type === "ordered") {
+      orderedNumber += 1;
+    } else {
+      orderedNumber = 0;
+    }
+    const existingArticle = existingArticles.get(paragraph.id);
+    const article = preserveExisting
+      ? existingArticle ??
+        createParagraphElement(
+          paragraph,
+          index,
+          paragraphs.length,
+          orderedNumber,
+        )
+      : createParagraphElement(
+          paragraph,
+          index,
+          paragraphs.length,
+          orderedNumber,
+        );
+    if (preserveExisting && existingArticle) {
+      updateParagraphElement(article, paragraph, index, paragraphs.length);
+      const textarea = article.querySelector(
+        "textarea[data-paragraph-id]",
+      );
+      const formatType = paragraph.format_type ?? "normal";
+      const renderedNumber =
+        formatType === "ordered" ? String(orderedNumber) : "";
+      if (
+        article.dataset.formatType !== formatType ||
+        article.dataset.formatOrderedNumber !== renderedNumber
+      ) {
+        applyParagraphFormat(article, textarea, formatType, orderedNumber);
+      }
+    }
+    fragment.append(article);
   });
   elements.paragraphList.replaceChildren(fragment);
   if (focusState) {
@@ -788,22 +809,20 @@ function createParagraphElement(paragraph, index, count, orderedNumber = null) {
   textarea.readOnly = !canEdit;
   textarea.setAttribute("aria-label", `Абзац ${index + 1}`);
   textarea.setAttribute("aria-describedby", "format-help");
-const editor = document.createElement("div");
-editor.className = "document-paragraph__editor";
-const cursors = document.createElement("div");
-cursors.className = "document-paragraph__cursors";
-cursors.setAttribute("aria-hidden", "true");
-editor.append(textarea, cursors);
-// ... lockStatus як є ...
-article.append(label, editor, lockStatus);
+  const editor = document.createElement("div");
+  editor.className = "document-paragraph__editor";
+  const cursors = document.createElement("div");
+  cursors.className = "document-paragraph__cursors";
+  cursors.setAttribute("aria-hidden", "true");
+  editor.append(textarea, cursors);
 
-applyParagraphFormat(article, textarea, paragraph.format_type, orderedNumber);
   const lockStatus = document.createElement("span");
   lockStatus.className = "document-paragraph__lock-status";
   lockStatus.hidden = true;
   lockStatus.setAttribute("role", "status");
   lockStatus.setAttribute("aria-live", "polite");
   article.append(label, editor, lockStatus);
+  applyParagraphFormat(article, textarea, paragraph.format_type, orderedNumber);
 
   if (canEdit) {
     const controls = document.createElement("div");
@@ -1624,7 +1643,7 @@ function applyParagraphFormat(article, textarea, formatType, orderedNumber) {
   }
 
   if (format === "bullet" || format === "ordered") {
-    article.insertBefore(marker, textarea);
+    article.insertBefore(marker, textarea.parentElement);
   }
 }
 
