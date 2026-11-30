@@ -887,6 +887,48 @@
     border-color var(--transition-fast);
 }
 
+.document-paragraph--h1 {
+  align-items: start;
+}
+
+.document-paragraph--h1 .document-paragraph__textarea {
+  min-height: auto;
+  font-size: var(--font-size-page);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-heading);
+}
+
+.document-paragraph--bullet,
+.document-paragraph--ordered {
+  grid-template-columns: var(--space-5) 1fr;
+  align-items: start;
+}
+
+.document-paragraph--bullet .document-paragraph__format-marker,
+.document-paragraph--ordered .document-paragraph__format-marker {
+  padding-top: var(--space-2);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-body);
+  font-size: var(--font-size-editor);
+  line-height: var(--line-height-editor);
+  text-align: center;
+}
+
+.document-paragraph--bullet .document-paragraph__controls,
+.document-paragraph--ordered .document-paragraph__controls,
+.document-paragraph--bullet .document-paragraph__lock-status,
+.document-paragraph--ordered .document-paragraph__lock-status {
+  grid-column: 2;
+}
+
+.document-paragraph--quote {
+  margin-left: var(--space-5);
+  padding-left: var(--space-4);
+  border-left: var(--border-width) solid var(--color-action-primary);
+  border-radius: var(--radius-control) 0 0 var(--radius-control);
+  background: var(--color-accent-background);
+}
+
 .document-paragraph:focus-within {
   border-color: var(--color-border);
   background: var(--color-background);

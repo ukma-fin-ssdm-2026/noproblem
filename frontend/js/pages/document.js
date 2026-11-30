@@ -145,6 +145,15 @@ const paragraphLocks = new ParagraphLocks({
 const paragraphEditTimers = new Map();
 const paragraphEditLastSentAt = new Map();
 const LIVE_EDIT_INTERVAL_MS = 200;
+const FORMAT_REFRESH_INTERVAL_MS = 300;
+const FORMAT_TYPES = new Set([
+  "normal",
+  "h1",
+  "bullet",
+  "ordered",
+  "quote",
+]);
+let formatRefreshTimer = null;
 
 elements.searchForm.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -620,6 +629,18 @@ function startCollabClient() {
       textarea.value = message.content;
     }
   });
+  collabClient.on("document.changed", (message) => {
+    if (message?.kind !== "paragraphs") {
+      return;
+    }
+    if (formatRefreshTimer !== null) {
+      window.clearTimeout(formatRefreshTimer);
+    }
+    formatRefreshTimer = window.setTimeout(() => {
+      formatRefreshTimer = null;
+      void refreshParagraphChanges();
+    }, FORMAT_REFRESH_INTERVAL_MS);
+  });
   collabClient.on("error", (message) => {
     console.warn("Помилка протоколу Collab.", message?.code, message?.message);
     if (message?.code === "lock_required") {
@@ -676,8 +697,21 @@ function renderCollabState(state) {
 
 function renderParagraphs(paragraphs) {
   const fragment = document.createDocumentFragment();
+  let orderedNumber = 0;
   paragraphs.forEach((paragraph, index) => {
-    fragment.append(createParagraphElement(paragraph, index, paragraphs.length));
+    if (paragraph.format_type === "ordered") {
+      orderedNumber += 1;
+    } else {
+      orderedNumber = 0;
+    }
+    fragment.append(
+      createParagraphElement(
+        paragraph,
+        index,
+        paragraphs.length,
+        orderedNumber,
+      ),
+    );
   });
   elements.paragraphList.replaceChildren(fragment);
   paragraphLocks.applyAll();
@@ -689,7 +723,7 @@ function renderParagraphs(paragraphs) {
   elements.addParagraph.disabled = !canEdit;
 }
 
-function createParagraphElement(paragraph, index, count) {
+function createParagraphElement(paragraph, index, count, orderedNumber = null) {
   const article = document.createElement("article");
   article.className = "document-paragraph";
   article.dataset.paragraphId = String(paragraph.id);
@@ -706,6 +740,12 @@ function createParagraphElement(paragraph, index, count) {
   textarea.readOnly = !canEdit;
   textarea.setAttribute("aria-label", `Абзац ${index + 1}`);
   textarea.setAttribute("aria-describedby", "format-help");
+  applyParagraphFormat(
+    article,
+    textarea,
+    paragraph.format_type,
+    orderedNumber,
+  );
   const lockStatus = document.createElement("span");
   lockStatus.className = "document-paragraph__lock-status";
   lockStatus.hidden = true;
@@ -1023,6 +1063,153 @@ async function reloadParagraphs() {
   const result = await listParagraphs(documentId);
   currentDocument.paragraphs = result.paragraphs;
   renderParagraphs(result.paragraphs);
+}
+
+async function refreshParagraphChanges() {
+  let result;
+  try {
+    result = await listParagraphs(documentId);
+  } catch (error) {
+    handleWriteError(error);
+    return;
+  }
+
+  const previous = new Map(
+    (currentDocument?.paragraphs ?? []).map((paragraph) => [
+      paragraph.id,
+      paragraph,
+    ]),
+  );
+  currentDocument.paragraphs = result.paragraphs;
+
+  const resultIds = new Set(result.paragraphs.map((paragraph) => paragraph.id));
+  for (const article of [...elements.paragraphList.querySelectorAll(".document-paragraph[data-paragraph-id]")]) {
+    const paragraphId = Number(article.dataset.paragraphId);
+    if (!resultIds.has(paragraphId)) {
+      article.remove();
+    }
+  }
+
+  let orderedNumber = 0;
+  for (const paragraph of result.paragraphs) {
+    if (paragraph.format_type === "ordered") {
+      orderedNumber += 1;
+    } else {
+      orderedNumber = 0;
+    }
+
+    const article = elements.paragraphList.querySelector(
+      `.document-paragraph[data-paragraph-id="${paragraph.id}"]`,
+    );
+    const textarea = article?.querySelector(
+      "textarea[data-paragraph-id]",
+    );
+    if (!article || !textarea) {
+      const index = result.paragraphs.findIndex(
+        (item) => item.id === paragraph.id,
+      );
+      elements.paragraphList.insertBefore(
+        createParagraphElement(
+          paragraph,
+          index,
+          result.paragraphs.length,
+          paragraph.format_type === "ordered" ? orderedNumber : null,
+        ),
+        elements.paragraphList.children[index] ?? null,
+      );
+      continue;
+    }
+
+    const index = result.paragraphs.findIndex(
+      (item) => item.id === paragraph.id,
+    );
+    const articleAtIndex =
+      elements.paragraphList.children[index];
+    if (articleAtIndex !== article) {
+      elements.paragraphList.insertBefore(
+        article,
+        articleAtIndex ?? null,
+      );
+    }
+
+    const oldParagraph = previous.get(paragraph.id);
+    const isActiveLocalEdit =
+      textarea === document.activeElement &&
+      paragraphLocks.isLocallyGranted(paragraph.id);
+    if (!isActiveLocalEdit && textarea.value !== paragraph.content) {
+      const selectionStart = textarea.selectionStart;
+      const selectionEnd = textarea.selectionEnd;
+      textarea.value = paragraph.content;
+      if (
+        selectionStart !== null &&
+        selectionEnd !== null &&
+        textarea === document.activeElement
+      ) {
+        textarea.setSelectionRange(selectionStart, selectionEnd);
+      }
+    }
+    if (
+      oldParagraph?.format_type !== paragraph.format_type ||
+      (paragraph.format_type === "ordered" &&
+        article.dataset.formatOrderedNumber !== String(orderedNumber))
+    ) {
+      applyParagraphFormat(
+        article,
+        textarea,
+        paragraph.format_type,
+        orderedNumber,
+      );
+    }
+  }
+
+  paragraphLocks.applyAll();
+  elements.paragraphsEmpty.hidden = result.paragraphs.length !== 0;
+}
+
+function applyParagraphFormat(article, textarea, formatType, orderedNumber) {
+  const format = FORMAT_TYPES.has(formatType) ? formatType : "normal";
+  article.dataset.formatType = format;
+  article.dataset.formatOrderedNumber =
+    format === "ordered" ? String(orderedNumber ?? 1) : "";
+  article
+    .querySelectorAll(".document-paragraph__format-marker")
+    .forEach((marker) => marker.remove());
+
+  const marker = document.createElement("span");
+  marker.className = "document-paragraph__format-marker";
+  marker.setAttribute("aria-hidden", "true");
+
+  if (format === "h1") {
+    article.classList.add("document-paragraph--h1");
+    marker.textContent = "";
+  } else if (format === "bullet") {
+    article.classList.add("document-paragraph--bullet");
+    marker.textContent = "•";
+  } else if (format === "ordered") {
+    article.classList.add("document-paragraph--ordered");
+    marker.textContent = `${orderedNumber ?? 1}.`;
+  } else if (format === "quote") {
+    article.classList.add("document-paragraph--quote");
+    marker.textContent = "";
+  } else {
+    article.classList.add("document-paragraph--normal");
+  }
+
+  for (const className of [
+    "document-paragraph--normal",
+    "document-paragraph--h1",
+    "document-paragraph--bullet",
+    "document-paragraph--ordered",
+    "document-paragraph--quote",
+  ]) {
+    if (className !== `document-paragraph--${format}`) {
+      article.classList.remove(className);
+    }
+  }
+
+  if (format === "bullet" || format === "ordered") {
+    article.insertBefore(marker, textarea);
+  }
 }
 
 function openShareDialog() {
