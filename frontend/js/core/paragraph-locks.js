@@ -173,6 +173,31 @@ export class ParagraphLocks {
     });
   }
 
+  retainParagraphs(paragraphIds) {
+    const existingIds = new Set(paragraphIds);
+    for (const paragraphId of this.localGrants) {
+      if (!existingIds.has(paragraphId)) {
+        this.getClient()?.send({ type: "lock.release", paragraph_id: paragraphId });
+      }
+    }
+    for (const locks of [
+      this.locks,
+      this.localGrants,
+      this.pending,
+      this.pendingReleases,
+      this.restConflicts,
+      this.forbidden,
+      this.unknownLocks,
+    ]) {
+      for (const paragraphId of [...locks.keys()]) {
+        if (!existingIds.has(paragraphId)) {
+          locks.delete(paragraphId);
+        }
+      }
+    }
+    this.applyAll();
+  }
+
   applyParagraph(paragraphId) {
     const article = this.root.querySelector(
       `.document-paragraph[data-paragraph-id="${paragraphId}"]`,

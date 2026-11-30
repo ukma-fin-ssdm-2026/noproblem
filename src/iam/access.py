@@ -111,6 +111,17 @@ class AccessService:
             return Role.EDITOR
         return Role.GUEST
 
+    def document_owner(self, document_id: int) -> UserView | None:
+        """Власник документа; ``None``, якщо його не знайдено.
+
+        Права не перевіряє: викликач має вже пересвідчитися, що
+        користувач бачить документ (VIEW).
+        """
+        for access in self._access.list_for_document(document_id):
+            if access.role is Role.OWNER:
+                return self._auth.get_user(access.user_id)
+        return None
+
     def check(self, user_id: UUID, document_id: int, action: Action) -> None:
         """Пропускає дію або кидає ``AccessDeniedError`` (403).
 

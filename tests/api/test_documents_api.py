@@ -178,6 +178,32 @@ def test_document_response_includes_current_users_role(
     assert client.get(members_url, headers=guest).status_code == 403
 
 
+def test_document_response_includes_owner_for_every_member(
+    client: TestClient,
+) -> None:
+    owner = sign_up(client, "owner-name@example.com", "Олена")
+    editor = sign_up(client, "editor-name@example.com", "Андрій")
+    guest = sign_up(client, "guest-name@example.com", "Марія")
+    doc = create_document(client, owner, "Власник")
+    document_url = f"{API}/documents/{doc}"
+    grant_url = f"{document_url}/access"
+    for email, role in (
+        ("editor-name@example.com", "editor"),
+        ("guest-name@example.com", "guest"),
+    ):
+        response = client.put(
+            grant_url, json={"email": email, "role": role}, headers=owner
+        )
+        assert response.status_code == 200
+
+    owner_ids = set()
+    for headers in (owner, editor, guest):
+        body = client.get(document_url, headers=headers).json()
+        assert body["owner"]["name"] == "Олена"
+        owner_ids.add(body["owner"]["id"])
+    assert len(owner_ids) == 1
+
+
 def test_without_token_documents_are_closed(client: TestClient) -> None:
     assert client.get(f"{API}/documents").status_code == 401
 

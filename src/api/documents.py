@@ -9,7 +9,8 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import Annotated, Literal
+from typing import Annotated
+from uuid import UUID
 
 from fastapi import (
     APIRouter,
@@ -101,11 +102,25 @@ class DocumentResponse(BaseModel):
     )
 
 
+class DocumentOwnerResponse(BaseModel):
+    """Власник документа."""
+
+    id: UUID = Field(description="Ідентифікатор власника.")
+    name: str = Field(description="Ім'я власника.", examples=["Олена"])
+
+
 class DocumentDetailResponse(DocumentResponse):
-    """Документ разом із роллю поточного користувача."""
+    """Документ разом із роллю поточного користувача та його власником."""
 
     my_role: Role = Field(
         description="Роль поточного користувача в документі."
+    )
+    owner: DocumentOwnerResponse | None = Field(
+        default=None,
+        description=(
+            "Власник документа; доступний усім, хто бачить документ. "
+            "null, якщо власника не знайдено."
+        ),
     )
 
 
@@ -568,9 +583,15 @@ def read_document(
     user: CurrentUser,
 ) -> DocumentDetailResponse:
     document = service.get(user.id, document_id)
+    owner = access.document_owner(document_id)
     return DocumentDetailResponse(
         **document_response(document).model_dump(),
         my_role=access.document_role(user.id, document_id),
+        owner=(
+            DocumentOwnerResponse(id=owner.id, name=owner.name)
+            if owner is not None
+            else None
+        ),
     )
 
 
