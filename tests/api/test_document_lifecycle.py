@@ -144,8 +144,16 @@ def test_non_positive_document_id_is_rejected(
         ("DELETE", "", None),
         ("GET", "/paragraphs", None),
         ("POST", "/paragraphs", {"content": "Х"}),
+        ("PATCH", "/paragraphs/1", {"format_type": "h1"}),
     ],
-    ids=["read", "rename", "trash-again", "list-paragraphs", "add-paragraph"],
+    ids=[
+        "read",
+        "rename",
+        "trash-again",
+        "list-paragraphs",
+        "add-paragraph",
+        "patch-paragraph-format",
+    ],
 )
 def test_trashed_document_is_not_active(
     client: TestClient,

@@ -41,7 +41,7 @@ from src.documents.errors import (
     ParagraphLockedError,
     ParagraphNotFoundError,
 )
-from src.documents.models import Document, Paragraph
+from src.documents.models import Document, Paragraph, ParagraphFormat
 from src.documents.service import DocumentService
 from src.iam import AccessService, Role, UserView
 
@@ -692,7 +692,11 @@ def create_paragraph(
     user: CurrentUser,
 ) -> ParagraphResponse:
     paragraph = service.add_paragraph(
-        user.id, document_id, payload.content, payload.position
+        user.id,
+        document_id,
+        payload.content,
+        payload.position,
+        ParagraphFormat(payload.format_type),
     )
     return paragraph_response(paragraph)
 
@@ -751,7 +755,16 @@ def update_paragraph(
     user: CurrentUser,
 ) -> ParagraphResponse:
     paragraph = service.update_paragraph(
-        user.id, document_id, paragraph_id, payload.content, payload.position
+        user.id,
+        document_id,
+        paragraph_id,
+        payload.content,
+        payload.position,
+        (
+            None
+            if payload.format_type is None
+            else ParagraphFormat(payload.format_type)
+        ),
     )
     return paragraph_response(paragraph)
 

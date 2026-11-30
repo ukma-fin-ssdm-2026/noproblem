@@ -111,6 +111,22 @@ def test_text_only_edit_sends_no_event(
         assert_quiet(ws)
 
 
+def test_format_type_edit_notifies_paragraphs(
+    client: TestClient, olena: Headers, document_id: int, paragraph_id: int
+) -> None:
+    with joined(client, document_id, olena) as ws:
+        response = client.patch(
+            f"{paragraphs_url(document_id)}/{paragraph_id}",
+            json={"format_type": "h1"},
+            headers=olena,
+        )
+
+        assert response.status_code == 200
+        assert ws.receive_json() == document_changed(
+            "paragraphs", user_id(client, olena)
+        )
+
+
 def test_rename_notifies_title(
     client: TestClient, olena: Headers, document_id: int
 ) -> None:
