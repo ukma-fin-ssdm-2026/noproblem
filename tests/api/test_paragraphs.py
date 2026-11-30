@@ -13,7 +13,9 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
+from src.api.documents import ParagraphCreate, ParagraphUpdate
 from tests.api.helpers import API, create_document, paragraphs_url, sign_up
 from tests.fakes import FakeClock
 
@@ -108,6 +110,83 @@ def test_empty_content_is_allowed(doc: Doc) -> None:
     response = doc.add("")
     assert response.status_code == 201
     assert doc.contents() == ["A", "B", "C", ""]
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    ["normal", "h1", "bullet", "ordered", "quote"],
+)
+def test_create_schema_accepts_valid_format_type(format_type: str) -> None:
+    payload = ParagraphCreate(content="Текст", format_type=format_type)
+    assert payload.format_type == format_type
+
+
+def test_create_schema_defaults_format_type_to_normal() -> None:
+    payload = ParagraphCreate(content="Текст")
+    assert payload.format_type == "normal"
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    [
+        "",
+        "H1",
+        "heading",
+        "<img src=x onerror=alert(1)>",
+        "<script>alert(1)</script>",
+    ],
+)
+def test_create_schema_rejects_invalid_format_type(format_type: str) -> None:
+    with pytest.raises(ValidationError):
+        ParagraphCreate(content="Текст", format_type=format_type)
+
+
+def test_update_accepts_format_as_only_update() -> None:
+    payload = ParagraphUpdate(format_type="h1")
+    assert payload.format_type == "h1"
+
+
+def test_update_defaults_format_type_to_unchanged() -> None:
+    payload = ParagraphUpdate(content="Новий текст")
+    assert payload.format_type is None
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    [
+        "",
+        "H1",
+        "heading",
+        "<img src=x onerror=alert(1)>",
+        "<script>alert(1)</script>",
+    ],
+)
+def test_update_schema_rejects_invalid_format_type(format_type: str) -> None:
+    with pytest.raises(ValidationError):
+        ParagraphUpdate(format_type=format_type)
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    [
+        "",
+        "H1",
+        "heading",
+        "<img src=x onerror=alert(1)>",
+        "<script>alert(1)</script>",
+    ],
+)
+def test_create_http_rejects_invalid_format_type(
+    doc: Doc, format_type: str
+) -> None:
+    response = doc.client.post(
+        doc.url,
+        json={"content": "Коректний текст", "format_type": format_type},
+        headers=doc.who,
+    )
+
+    assert response.status_code == 422
+    assert doc.contents() == ["A", "B", "C"]
 
 
 # -- Переміщення та редагування ------------------------------------------

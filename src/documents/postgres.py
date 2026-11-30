@@ -33,6 +33,7 @@ from src.documents.models import (
     DocumentVersion,
     Page,
     Paragraph,
+    ParagraphFormat,
     VersionParagraph,
 )
 
@@ -427,6 +428,9 @@ def _to_document_version(row: dict[str, Any]) -> DocumentVersion:
             VersionParagraph(
                 position=paragraph["position"],
                 content=paragraph["content"],
+                format_type=ParagraphFormat(
+                    paragraph.get("format_type", "normal")
+                ),
             )
             for paragraph in row["paragraphs"]
         ),

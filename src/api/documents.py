@@ -9,7 +9,7 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import (
     APIRouter,
@@ -133,6 +133,10 @@ class ParagraphCreate(BaseModel):
         ),
         examples=[0],
     )
+    format_type: Literal["normal", "h1", "bullet", "ordered", "quote"] = Field(
+        default="normal",
+        description="Тип абзацу для блокового форматування.",
+    )
 
 
 class ParagraphUpdate(BaseModel):
@@ -156,12 +160,24 @@ class ParagraphUpdate(BaseModel):
         ),
         examples=[1],
     )
+    format_type: (
+        Literal["normal", "h1", "bullet", "ordered", "quote"] | None
+    ) = Field(
+        default=None,
+        description=(
+            "Новий тип абзацу; null або пропуск залишає тип без змін."
+        ),
+    )
 
     @model_validator(mode="after")
     def require_an_update(self) -> "ParagraphUpdate":
-        if self.content is None and self.position is None:
+        if (
+            self.content is None
+            and self.position is None
+            and self.format_type is None
+        ):
             raise ValueError(
-                "Потрібно вказати новий вміст або нову позицію абзацу."
+                "Потрібно вказати новий вміст, тип або позицію абзацу."
             )
         return self
 
@@ -180,6 +196,10 @@ class ParagraphResponse(BaseModel):
     )
     content: str = Field(
         description="Текст абзацу.", examples=["Текст документа"]
+    )
+    format_type: Literal["normal", "h1", "bullet", "ordered", "quote"] = Field(
+        default="normal",
+        description="Тип абзацу для блокового форматування.",
     )
 
 
@@ -294,6 +314,7 @@ def paragraph_response(paragraph: Paragraph) -> ParagraphResponse:
         document_id=paragraph.document_id,
         position=paragraph.position,
         content=paragraph.content,
+        format_type=paragraph.format_type.value,
     )
 
 
