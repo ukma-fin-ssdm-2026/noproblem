@@ -31,6 +31,7 @@ from src.documents.models import (
     DocumentVersion,
     Page,
     Paragraph,
+    ParagraphFormat,
 )
 
 
@@ -185,7 +186,11 @@ class InMemoryParagraphRepository:
             )
 
     def insert(
-        self, document_id: int, position: int | None, content: str
+        self,
+        document_id: int,
+        position: int | None,
+        content: str,
+        format_type: ParagraphFormat = ParagraphFormat.NORMAL,
     ) -> Paragraph:
         store = self._store
         with store.lock:
@@ -198,6 +203,7 @@ class InMemoryParagraphRepository:
                 document_id=document_id,
                 position=target,
                 content=content,
+                format_type=format_type,
             )
             store.next_paragraph_id += 1
             ordered.insert(target, paragraph)
@@ -210,6 +216,7 @@ class InMemoryParagraphRepository:
         paragraph_id: int,
         content: str | None,
         position: int | None,
+        format_type: ParagraphFormat | None = None,
     ) -> Paragraph | None:
         store = self._store
         with store.lock:
@@ -222,7 +229,17 @@ class InMemoryParagraphRepository:
                 raise MovePositionError()
             ordered.pop(current.position)
             new_content = current.content if content is None else content
-            ordered.insert(target, replace(current, content=new_content))
+            new_format = (
+                current.format_type if format_type is None else format_type
+            )
+            ordered.insert(
+                target,
+                replace(
+                    current,
+                    content=new_content,
+                    format_type=new_format,
+                ),
+            )
             store.paragraphs[document_id] = _renumbered(ordered)
             return store.paragraphs[document_id][target]
 

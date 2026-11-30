@@ -57,7 +57,9 @@
 * id — PK
 * document_id — FK → Document
 * position — порядок абзацу в документі
-* content — текст і форматування абзацу; чутливі дані
+* content — plain-text абзацу; чутливі дані
+* format_type — тип блокового форматування: `normal`, `h1`, `bullet`,
+  `ordered` або `quote`; за замовчуванням `normal`
 
 **DocumentAccess**
 * id — PK
@@ -130,3 +132,10 @@
 * дані про права доступу та участь користувачів у документах і подіях.
 
 **PS: This document was made with Gemini and ChatGPT's assistance and reviewed by Daria Karnauh and Olha Marushchenko**
+
+## Використання ШІ
+
+Оновлення поля `Paragraph.format_type` підготовлено частково за допомогою
+ШІ-асистента Copilot SDK у VS Code. ШІ перевірив реальну міграцію
+та схеми сховищ і запропонував текстову атрибуцію поля. Після застосування
+змін автор огляне diff і запустить відповідні тести міграції й сховищ.

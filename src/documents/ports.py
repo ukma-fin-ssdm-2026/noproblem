@@ -23,6 +23,7 @@ from src.documents.models import (
     DocumentVersion,
     Page,
     Paragraph,
+    ParagraphFormat,
 )
 
 
@@ -121,7 +122,11 @@ class ParagraphRepository(Protocol):
         ...
 
     def insert(
-        self, document_id: int, position: int | None, content: str
+        self,
+        document_id: int,
+        position: int | None,
+        content: str,
+        format_type: ParagraphFormat = ParagraphFormat.NORMAL,
     ) -> Paragraph:
         """Вставляє абзац і зсуває наступні; ``None`` — у кінець.
 
@@ -137,6 +142,7 @@ class ParagraphRepository(Protocol):
         paragraph_id: int,
         content: str | None,
         position: int | None,
+        format_type: ParagraphFormat | None = None,
     ) -> Paragraph | None:
         """Змінює текст і/або позицію абзацу; ``None`` лишає як було.
 
