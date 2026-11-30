@@ -193,6 +193,11 @@ elements.paragraphList.addEventListener("focusout", onParagraphFocusOut);
 elements.paragraphList.addEventListener("compositionstart", onParagraphCompositionStart);
 elements.paragraphList.addEventListener("compositionend", onParagraphCompositionEnd);
 elements.paragraphList.addEventListener("keydown", onParagraphKeyDown);
+elements.formatToolbar?.addEventListener("mousedown", (event) => {
+  if (event.target.closest("button[data-format]")) {
+    event.preventDefault();
+  }
+});
 elements.formatToolbar?.addEventListener("click", onFormatToolbarClick);
 elements.paragraphList.addEventListener("click", onParagraphAction);
 elements.addParagraph.addEventListener("click", addParagraph);
