@@ -124,26 +124,28 @@
               <button class="button button--secondary button--small" id="request-role" type="button" disabled title="API не підтримує запит саме ролі Editor">Запросити роль редактора</button>
             </div>
             <section class="format-toolbar" aria-label="Форматування тексту" aria-describedby="format-help">
-              <span class="format-toolbar__style">Звичайний текст</span>
-              <img src="assets/icon-chevron-down.svg" width="18" height="18" alt="">
+              <span class="format-toolbar__style" id="format-toolbar-style">Звичайний текст</span>
               <span class="format-toolbar__divider" aria-hidden="true"></span>
-              <button class="format-toolbar__button" type="button" disabled aria-label="Заголовок" title="Форматування не підтримується API">
+              <button class="format-toolbar__button" id="format-normal" type="button" disabled aria-label="Звичайний текст" aria-pressed="true" data-format="normal">
+                T
+              </button>
+              <button class="format-toolbar__button" id="format-h1" type="button" disabled aria-label="Заголовок H1" aria-pressed="false" data-format="h1" title="Заголовок H1">
                 <img src="assets/icon-heading.svg" width="18" height="18" alt="">
               </button>
-              <button class="format-toolbar__button" type="button" disabled aria-label="Жирний" title="Форматування не підтримується API">
+              <button class="format-toolbar__button" type="button" disabled aria-label="Жирний" title="Жирний курсив не реалізовано">
                 <img src="assets/icon-bold.svg" width="18" height="18" alt="">
               </button>
-              <button class="format-toolbar__button" type="button" disabled aria-label="Курсив" title="Форматування не підтримується API">
+              <button class="format-toolbar__button" type="button" disabled aria-label="Курсив" title="Жирний курсив не реалізовано">
                 <img src="assets/icon-italic.svg" width="18" height="18" alt="">
               </button>
               <span class="format-toolbar__divider" aria-hidden="true"></span>
-              <button class="format-toolbar__button" type="button" disabled aria-label="Маркований список" title="Форматування не підтримується API">
+              <button class="format-toolbar__button" id="format-bullet" type="button" disabled aria-label="Маркований список" aria-pressed="false" data-format="bullet" title="Маркований список">
                 <img src="assets/icon-list.svg" width="18" height="18" alt="">
               </button>
-              <button class="format-toolbar__button" type="button" disabled aria-label="Нумерований список" title="Форматування не підтримується API">
+              <button class="format-toolbar__button" id="format-ordered" type="button" disabled aria-label="Нумерований список" aria-pressed="false" data-format="ordered" title="Нумерований список">
                 <img src="assets/icon-list-ordered.svg" width="18" height="18" alt="">
               </button>
-              <button class="format-toolbar__button" type="button" disabled aria-label="Цитата" title="Форматування не підтримується API">
+              <button class="format-toolbar__button" id="format-quote" type="button" disabled aria-label="Цитата" aria-pressed="false" data-format="quote" title="Цитата">
                 <img src="assets/icon-quote.svg" width="18" height="18" alt="">
               </button>
             </section>
