@@ -2403,6 +2403,12 @@ components:
         my_role:
           $ref: '#/components/schemas/Role'
           description: Роль поточного користувача в документі.
+        owner:
+          anyOf:
+          - $ref: '#/components/schemas/DocumentOwnerResponse'
+          - type: 'null'
+          description: Власник документа; доступний усім, хто бачить документ. null,
+            якщо власника не знайдено.
       type: object
       required:
       - id
@@ -2412,7 +2418,7 @@ components:
       - updated_at
       - my_role
       title: DocumentDetailResponse
-      description: Документ разом із роллю поточного користувача.
+      description: Документ разом із роллю поточного користувача та його власником.
     DocumentLink:
       properties:
         document_id:
@@ -2423,6 +2429,25 @@ components:
       required:
       - document_id
       title: DocumentLink
+    DocumentOwnerResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: Ідентифікатор власника.
+        name:
+          type: string
+          title: Name
+          description: Ім'я власника.
+          examples:
+          - Олена
+      type: object
+      required:
+      - id
+      - name
+      title: DocumentOwnerResponse
+      description: Власник документа.
     DocumentResponse:
       properties:
         id:

@@ -36,7 +36,6 @@ const elements = {
   searchInput: document.querySelector("#workspace-search"),
   toolbarTitle: document.querySelector("#toolbar-title"),
   toolbarSubtitle: document.querySelector("#toolbar-subtitle"),
-  members: document.querySelector("#document-members"),
   presence: document.querySelector("#document-presence"),
   documentTitle: document.querySelector("#document-title"),
   titleError: document.querySelector("#title-error"),
@@ -524,39 +523,19 @@ function noAccessStateErrorMessage(error) {
 function renderDocument(documentInfo, paragraphs, members) {
   currentDocument.paragraphs = paragraphs;
   currentMembers = members ? [...members] : [];
-  const owner = members?.find((member) => member.role === "owner");
+  const owner = documentInfo.owner ?? members?.find((member) => member.role === "owner");
   elements.toolbarTitle.textContent = documentInfo.title;
   document.title = `${documentInfo.title} — NoteLy`;
   elements.documentTitle.value = documentInfo.title;
   elements.documentTitle.readOnly = !canEdit;
-  elements.toolbarSubtitle.textContent = currentRole
-    ? `${roleLabel(currentRole)}${owner ? ` · ${owner.name}` : ""}`
-    : "Лише читання";
+  elements.toolbarSubtitle.textContent = currentRole ? roleLabel(currentRole) : "Лише читання";
   elements.accessDetails.textContent = currentRole
     ? `Власник: ${owner?.name ?? "невідомий"} · ${accessModeLabel(documentInfo.access_mode)}.`
     : "Роль поточного користувача не повертається API.";
   elements.actions.hidden = currentRole !== "owner";
   elements.trashDocument.disabled = currentRole !== "owner";
   elements.shareButton.disabled = currentRole !== "owner";
-  renderMembers(members);
   renderParagraphs(paragraphs);
-}
-
-function renderMembers(members) {
-  const fragment = document.createDocumentFragment();
-  if (members) {
-    for (const member of members) {
-      const avatar = document.createElement("span");
-      const role = ["owner", "editor", "guest"].includes(member.role)
-        ? member.role
-        : "unknown";
-      avatar.className = `document-member${role === "unknown" ? "" : ` document-member--${role}`}`;
-      avatar.textContent = initials(member.name);
-      avatar.title = `${member.name} — ${roleLabel(member.role)}`;
-      fragment.append(avatar);
-    }
-  }
-  elements.members.replaceChildren(fragment);
 }
 
 function startCollabClient() {
@@ -1380,7 +1359,6 @@ async function handleShareRequestAction(event) {
       ]);
       currentAccessRequests = requestsResponse.requests;
       currentMembers = [...membersResponse.members];
-      renderMembers(currentMembers);
       renderShareMembers(currentMembers);
       renderShareRequests(currentAccessRequests);
       showToast(
