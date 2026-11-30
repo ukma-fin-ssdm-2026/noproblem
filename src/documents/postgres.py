@@ -33,6 +33,7 @@ from src.documents.models import (
     DocumentVersion,
     Page,
     Paragraph,
+    ParagraphFormat,
     VersionParagraph,
 )
 
@@ -202,7 +203,8 @@ class PostgresParagraphRepository:
     def list_for_document(self, document_id: int) -> list[Paragraph]:
         with self._pool.connection() as conn:
             rows = conn.execute(
-                "SELECT id, document_id, position, content FROM paragraphs "
+                "SELECT id, document_id, position, content, format_type "
+                "FROM paragraphs "
                 "WHERE document_id = %s ORDER BY position",
                 (document_id,),
             ).fetchall()
@@ -211,14 +213,19 @@ class PostgresParagraphRepository:
     def get(self, document_id: int, paragraph_id: int) -> Paragraph | None:
         with self._pool.connection() as conn:
             row = conn.execute(
-                "SELECT id, document_id, position, content FROM paragraphs "
+                "SELECT id, document_id, position, content, format_type "
+                "FROM paragraphs "
                 "WHERE id = %s AND document_id = %s",
                 (paragraph_id, document_id),
             ).fetchone()
         return None if row is None else _to_paragraph(row)
 
     def insert(
-        self, document_id: int, position: int | None, content: str
+        self,
+        document_id: int,
+        position: int | None,
+        content: str,
+        format_type: ParagraphFormat = ParagraphFormat.NORMAL,
     ) -> Paragraph:
         with self._pool.connection() as conn, conn.transaction():
             count = _lock_and_count(conn, document_id)
@@ -231,10 +238,11 @@ class PostgresParagraphRepository:
                 (document_id, target),
             )
             row = conn.execute(
-                "INSERT INTO paragraphs (document_id, position, content) "
-                "VALUES (%s, %s, %s) "
-                "RETURNING id, document_id, position, content",
-                (document_id, target, content),
+                "INSERT INTO paragraphs "
+                "(document_id, position, content, format_type) "
+                "VALUES (%s, %s, %s, %s) "
+                "RETURNING id, document_id, position, content, format_type",
+                (document_id, target, content, format_type.value),
             ).fetchone()
             return _to_paragraph(row)
 
@@ -244,6 +252,7 @@ class PostgresParagraphRepository:
         paragraph_id: int,
         content: str | None,
         position: int | None,
+        format_type: ParagraphFormat | None = None,
     ) -> Paragraph | None:
         with self._pool.connection() as conn, conn.transaction():
             count = _lock_and_count(conn, document_id)
@@ -274,10 +283,17 @@ class PostgresParagraphRepository:
                 )
             updated = conn.execute(
                 "UPDATE paragraphs "
-                "SET position = %s, content = COALESCE(%s, content) "
+                "SET position = %s, "
+                "content = COALESCE(%s, content), "
+                "format_type = COALESCE(%s, format_type) "
                 "WHERE id = %s "
-                "RETURNING id, document_id, position, content",
-                (target, content, paragraph_id),
+                "RETURNING id, document_id, position, content, format_type",
+                (
+                    target,
+                    content,
+                    None if format_type is None else format_type.value,
+                    paragraph_id,
+                ),
             ).fetchone()
             return _to_paragraph(updated)
 
@@ -310,6 +326,7 @@ class PostgresVersionRepository:
             {
                 "position": paragraph.position,
                 "content": paragraph.content,
+                "format_type": paragraph.format_type.value,
             }
             for paragraph in version.paragraphs
         ]
@@ -414,6 +431,7 @@ def _to_paragraph(row: dict[str, Any]) -> Paragraph:
         document_id=row["document_id"],
         position=row["position"],
         content=row["content"],
+        format_type=ParagraphFormat(row["format_type"]),
     )
 
 
@@ -427,6 +445,9 @@ def _to_document_version(row: dict[str, Any]) -> DocumentVersion:
             VersionParagraph(
                 position=paragraph["position"],
                 content=paragraph["content"],
+                format_type=ParagraphFormat(
+                    paragraph.get("format_type", "normal")
+                ),
             )
             for paragraph in row["paragraphs"]
         ),

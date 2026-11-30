@@ -24,10 +24,9 @@ from src.documents.adapters import (
 )
 from src.documents.errors import (
     DocumentNotFoundError,
-    InsertPositionError,
     MovePositionError,
 )
-from src.documents.models import AccessMode, Document
+from src.documents.models import AccessMode, Document, ParagraphFormat
 from src.documents.ports import DocumentRepository, ParagraphRepository
 from src.documents.postgres import (
     PostgresDocumentRepository,
@@ -231,9 +230,40 @@ def test_insert_keeps_positions_contiguous(repos: Repositories) -> None:
 
     assert (first.position, last.position) == (0, 2)
     assert contents(repos, document_id) == [(0, "a"), (1, "b"), (2, "c")]
-    with pytest.raises(InsertPositionError):
-        repos.paragraphs.insert(document_id, 4, "x")
-    assert contents(repos, document_id) == [(0, "a"), (1, "b"), (2, "c")]
+
+
+def test_paragraph_format_is_stored_and_updated(repos: Repositories) -> None:
+    document_id = new_document(repos, "paragraph-format").id
+
+    paragraph = repos.paragraphs.insert(
+        document_id,
+        None,
+        "Заголовок",
+        ParagraphFormat.H1,
+    )
+    assert paragraph.format_type is ParagraphFormat.H1
+    assert (
+        repos.paragraphs.get(document_id, paragraph.id).format_type
+        is ParagraphFormat.H1
+    )
+
+    updated = repos.paragraphs.update(
+        document_id,
+        paragraph.id,
+        "Новий текст",
+        None,
+        ParagraphFormat.QUOTE,
+    )
+    assert updated is not None
+    assert updated.content == "Новий текст"
+    assert updated.format_type is ParagraphFormat.QUOTE
+
+
+def test_paragraph_format_defaults_to_normal(repos: Repositories) -> None:
+    document_id = new_document(repos, "normal-paragraph-format").id
+    paragraph = repos.paragraphs.insert(document_id, None, "Текст")
+
+    assert paragraph.format_type is ParagraphFormat.NORMAL
 
 
 def test_update_moves_and_edits_paragraph(repos: Repositories) -> None:

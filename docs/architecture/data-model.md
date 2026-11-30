@@ -57,7 +57,9 @@
 * id — PK
 * document_id — FK → Document
 * position — порядок абзацу в документі
-* content — текст і форматування абзацу; чутливі дані
+* content — plain-text абзацу; чутливі дані
+* format_type — тип блокового форматування: `normal`, `h1`, `bullet`,
+  `ordered` або `quote`; за замовчуванням `normal`
 
 **DocumentAccess**
 * id — PK

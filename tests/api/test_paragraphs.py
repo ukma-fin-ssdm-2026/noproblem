@@ -13,7 +13,9 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
+from src.api.documents import ParagraphCreate, ParagraphUpdate
 from tests.api.helpers import API, create_document, paragraphs_url, sign_up
 from tests.fakes import FakeClock
 
@@ -110,6 +112,83 @@ def test_empty_content_is_allowed(doc: Doc) -> None:
     assert doc.contents() == ["A", "B", "C", ""]
 
 
+@pytest.mark.parametrize(
+    "format_type",
+    ["normal", "h1", "bullet", "ordered", "quote"],
+)
+def test_create_schema_accepts_valid_format_type(format_type: str) -> None:
+    payload = ParagraphCreate(content="Текст", format_type=format_type)
+    assert payload.format_type == format_type
+
+
+def test_create_schema_defaults_format_type_to_normal() -> None:
+    payload = ParagraphCreate(content="Текст")
+    assert payload.format_type == "normal"
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    [
+        "",
+        "H1",
+        "heading",
+        "<img src=x onerror=alert(1)>",
+        "<script>alert(1)</script>",
+    ],
+)
+def test_create_schema_rejects_invalid_format_type(format_type: str) -> None:
+    with pytest.raises(ValidationError):
+        ParagraphCreate(content="Текст", format_type=format_type)
+
+
+def test_update_accepts_format_as_only_update() -> None:
+    payload = ParagraphUpdate(format_type="h1")
+    assert payload.format_type == "h1"
+
+
+def test_update_defaults_format_type_to_unchanged() -> None:
+    payload = ParagraphUpdate(content="Новий текст")
+    assert payload.format_type is None
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    [
+        "",
+        "H1",
+        "heading",
+        "<img src=x onerror=alert(1)>",
+        "<script>alert(1)</script>",
+    ],
+)
+def test_update_schema_rejects_invalid_format_type(format_type: str) -> None:
+    with pytest.raises(ValidationError):
+        ParagraphUpdate(format_type=format_type)
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    [
+        "",
+        "H1",
+        "heading",
+        "<img src=x onerror=alert(1)>",
+        "<script>alert(1)</script>",
+    ],
+)
+def test_create_http_rejects_invalid_format_type(
+    doc: Doc, format_type: str
+) -> None:
+    response = doc.client.post(
+        doc.url,
+        json={"content": "Коректний текст", "format_type": format_type},
+        headers=doc.who,
+    )
+
+    assert response.status_code == 422
+    assert doc.contents() == ["A", "B", "C"]
+
+
 # -- Переміщення та редагування ------------------------------------------
 
 
@@ -152,6 +231,52 @@ def test_edit_content_keeps_position(doc: Doc) -> None:
     assert response.status_code == 200
     assert response.json()["position"] == 1
     assert doc.contents() == ["A", "B2", "C"]
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    ["normal", "h1", "bullet", "ordered", "quote"],
+)
+def test_edit_format_type(doc: Doc, format_type: str) -> None:
+    response = doc.client.patch(
+        doc.item("B"),
+        json={"format_type": format_type},
+        headers=doc.who,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["format_type"] == format_type
+    paragraph = next(
+        item for item in doc.listing() if item["id"] == doc.ids["B"]
+    )
+    assert paragraph["format_type"] == format_type
+
+
+def test_edit_content_and_format_type_together(doc: Doc) -> None:
+    response = doc.client.patch(
+        doc.item("C"),
+        json={"content": "Цитата", "format_type": "quote"},
+        headers=doc.who,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["content"] == "Цитата"
+    assert response.json()["format_type"] == "quote"
+
+
+@pytest.mark.parametrize(
+    "format_type",
+    ["", "H1", "heading", "<script>", "<img src=x>"],
+)
+def test_edit_rejects_invalid_format_type(doc: Doc, format_type: str) -> None:
+    response = doc.client.patch(
+        doc.item("A"),
+        json={"format_type": format_type},
+        headers=doc.who,
+    )
+
+    assert response.status_code == 422
+    assert doc.contents() == ["A", "B", "C"]
 
 
 def test_edit_content_and_move_together(doc: Doc) -> None:
@@ -234,6 +359,46 @@ def test_patch_without_changes_is_rejected(doc: Doc, body: dict) -> None:
     assert response.json() == {"detail": "Некоректні вхідні дані."}
 
 
+def test_guest_cannot_change_format_type(
+    client: TestClient, olena: Headers
+) -> None:
+    document_id = create_document(client, olena, "Гостьовий доступ")
+    created = client.post(
+        paragraphs_url(document_id),
+        json={"content": "Текст"},
+        headers=olena,
+    )
+    assert created.status_code == 201
+    guest = sign_up(client, "format-guest@example.com", "Гість")
+    shared = client.put(
+        f"{API}/documents/{document_id}/access",
+        json={"email": "format-guest@example.com", "role": "guest"},
+        headers=olena,
+    )
+    assert shared.status_code == 200
+
+    response = client.patch(
+        f"{paragraphs_url(document_id)}/{created.json()['id']}",
+        json={"format_type": "h1"},
+        headers=guest,
+    )
+
+    assert response.status_code == 403
+
+
+def test_foreign_lock_rejects_format_change(doc: Doc) -> None:
+    paragraph_id = doc.ids["A"]
+    doc.client.app.state.lock_manager.acquire(doc.id, paragraph_id, uuid4())
+
+    response = doc.client.patch(
+        doc.item("A"),
+        json={"format_type": "h1"},
+        headers=doc.who,
+    )
+
+    assert response.status_code == 409
+
+
 # -- Видалення ------------------------------------------------------------
 
 
@@ -271,7 +436,7 @@ def test_delete_twice_second_is_not_found(doc: Doc) -> None:
 
 @pytest.mark.parametrize("method", ["GET", "PATCH", "DELETE"])
 def test_unknown_paragraph_is_not_found(doc: Doc, method: str) -> None:
-    body = {"content": "Х"} if method == "PATCH" else None
+    body = {"format_type": "h1"} if method == "PATCH" else None
     response = doc.client.request(
         method, f"{doc.url}/999", json=body, headers=doc.who
     )

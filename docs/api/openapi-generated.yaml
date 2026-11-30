@@ -2738,6 +2738,17 @@ components:
             в кінець.
           examples:
           - 0
+        format_type:
+          type: string
+          enum:
+          - normal
+          - h1
+          - bullet
+          - ordered
+          - quote
+          title: Format Type
+          description: Тип абзацу для блокового форматування.
+          default: normal
       type: object
       required:
       - content
@@ -2770,6 +2781,17 @@ components:
           description: Текст абзацу.
           examples:
           - Текст документа
+        format_type:
+          type: string
+          enum:
+          - normal
+          - h1
+          - bullet
+          - ordered
+          - quote
+          title: Format Type
+          description: Тип абзацу для блокового форматування.
+          default: normal
       type: object
       required:
       - id
@@ -2799,6 +2821,18 @@ components:
           description: Нова нульова позиція абзацу; позиції поза документом відхиляються.
           examples:
           - 1
+        format_type:
+          anyOf:
+          - type: string
+            enum:
+            - normal
+            - h1
+            - bullet
+            - ordered
+            - quote
+          - type: 'null'
+          title: Format Type
+          description: Новий тип абзацу; null або пропуск залишає тип без змін.
       type: object
       title: ParagraphUpdate
       description: Поля для зміни вмісту та/або позиції абзацу.

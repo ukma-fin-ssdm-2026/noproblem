@@ -25,6 +25,16 @@ class AccessMode(str, Enum):
     LINK = "link"  # будь-який автентифікований користувач із посиланням
 
 
+class ParagraphFormat(str, Enum):
+    """Дозволений тип абзацу для блокового форматування."""
+
+    NORMAL = "normal"
+    H1 = "h1"
+    BULLET = "bullet"
+    ORDERED = "ordered"
+    QUOTE = "quote"
+
+
 @dataclass(frozen=True)
 class Document:
     """Документ (сутність Document у data-model.md).
@@ -58,6 +68,7 @@ class Paragraph:
     document_id: int
     position: int
     content: str
+    format_type: ParagraphFormat = ParagraphFormat.NORMAL
 
 
 @dataclass(frozen=True)
@@ -66,6 +77,7 @@ class VersionParagraph:
 
     position: int
     content: str
+    format_type: ParagraphFormat = ParagraphFormat.NORMAL
 
 
 @dataclass(frozen=True)

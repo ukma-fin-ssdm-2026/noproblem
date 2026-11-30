@@ -63,6 +63,7 @@ entity "Paragraph" as Paragraph {
   document_id : UUID <<FK>>
   position : INT
   content : TEXT <<чутливі>>
+  format_type : VARCHAR <<default: normal>>
   }
 
 entity "DocumentAccess" as DocumentAccess {
@@ -140,3 +141,6 @@ CalendarEvent ||--o{ EventParticipant : contains
 User ||--o{ EventParticipant : participates
 
 @enduml
+
+' Використання ШІ: файл частково змінено за допомогою Copilot SDK у VS Code;
+' зміни перевірено проти data-model.md та міграції 007 під час огляду diff.

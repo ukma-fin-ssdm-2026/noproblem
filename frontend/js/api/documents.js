@@ -83,10 +83,14 @@ export function listParagraphs(documentId) {
  * @param {number} documentId
  * @param {string} content
  * @param {number} [position]
+ * @param {"normal"|"h1"|"bullet"|"ordered"|"quote"} [formatType]
  * @returns {Promise<object>}
  */
-export function createParagraph(documentId, content, position) {
+export function createParagraph(documentId, content, position, formatType) {
   const body = { content };
+  if (formatType !== undefined) {
+    body.format_type = formatType;
+  }
   if (position !== undefined) {
     body.position = position;
   }

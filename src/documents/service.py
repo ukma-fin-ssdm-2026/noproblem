@@ -28,6 +28,7 @@ from src.documents.models import (
     DocumentVersion,
     Page,
     Paragraph,
+    ParagraphFormat,
     VersionParagraph,
 )
 from src.documents.ports import (
@@ -224,6 +225,7 @@ class DocumentService:
         document_id: int,
         content: str,
         position: int | None,
+        format_type: ParagraphFormat = ParagraphFormat.NORMAL,
     ) -> Paragraph:
         """Вставляє абзац; ``None`` — у кінець документа.
 
@@ -232,7 +234,9 @@ class DocumentService:
         """
         self._access.check(user_id, document_id, Action.EDIT)
         self._require_active(document_id)
-        paragraph = self._paragraphs.insert(document_id, position, content)
+        paragraph = self._paragraphs.insert(
+            document_id, position, content, format_type
+        )
         self._touch(document_id)
         self._snapshot_version(document_id, user_id)
         self._notify_changed(document_id, "paragraphs", user_id)
@@ -245,6 +249,7 @@ class DocumentService:
         paragraph_id: int,
         content: str | None,
         position: int | None,
+        format_type: ParagraphFormat | None = None,
     ) -> Paragraph:
         """Змінює текст і/або позицію абзацу.
 
@@ -259,13 +264,15 @@ class DocumentService:
             raise ParagraphNotFoundError(document_id, paragraph_id)
         self._ensure_paragraph_unlocked(user_id, document_id, paragraph_id)
         paragraph = self._paragraphs.update(
-            document_id, paragraph_id, content, position
+            document_id, paragraph_id, content, position, format_type
         )
         if paragraph is None:
             raise ParagraphNotFoundError(document_id, paragraph_id)
         self._touch(document_id)
         self._snapshot_version(document_id, user_id)
-        if position is not None and position != current.position:
+        if (position is not None and position != current.position) or (
+            format_type is not None and format_type != current.format_type
+        ):
             self._notify_changed(document_id, "paragraphs", user_id)
         return paragraph
 
@@ -329,6 +336,7 @@ class DocumentService:
             VersionParagraph(
                 position=paragraph.position,
                 content=paragraph.content,
+                format_type=paragraph.format_type,
             )
             for paragraph in self._paragraphs.list_for_document(document_id)
         )
