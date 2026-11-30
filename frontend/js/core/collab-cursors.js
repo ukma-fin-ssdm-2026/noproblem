@@ -273,9 +273,9 @@ function createMirror(textarea) {
 function cursorColor(userId) {
   let hash = 0;
   for (let index = 0; index < userId.length; index += 1) {
-    hash = (hash * 31 + userId.charCodeAt(index)) | 0;
+    hash = (hash * 31 + userId.charCodeAt(index)) % 1_000_000_007;
   }
-  return CURSOR_COLORS[Math.abs(hash) % CURSOR_COLORS.length];
+  return CURSOR_COLORS[hash % CURSOR_COLORS.length];
 }
 
 // File was created by Copilot, verified and modified by Kozynska Anastasia
