@@ -31,6 +31,7 @@ export class DocumentSaveQueue {
     entry.value = value;
     entry.save = save;
     entry.version += 1;
+    entry.retryable = true;
     entry.validationMessage = "";
     entry.status = "pending";
     this.clearTimer(entry);
@@ -53,6 +54,7 @@ export class DocumentSaveQueue {
     entry.value = value;
     entry.save = save;
     entry.version += 1;
+    entry.retryable = true;
     entry.validationMessage = message;
     entry.status = "validation";
     this.clearTimer(entry);
@@ -86,7 +88,7 @@ export class DocumentSaveQueue {
       return;
     }
     for (const [key, entry] of this.entries) {
-      if (!entry.validationMessage && !entry.inFlight) {
+      if (!entry.validationMessage && entry.retryable && !entry.inFlight) {
         this.clearTimer(entry);
         this.schedule(key, entry, 0);
       }
@@ -130,6 +132,7 @@ export class DocumentSaveQueue {
         promise: null,
         validationMessage: "",
         status: "pending",
+        retryable: true,
       };
       this.entries.set(key, entry);
     }
@@ -191,6 +194,12 @@ export class DocumentSaveQueue {
         }
         entry.inFlight = false;
         entry.promise = null;
+        if (error?.status === 409) {
+          entry.retryable = false;
+          entry.status = "error";
+          this.notify(error);
+          return;
+        }
         if (entry.version !== version) {
           entry.status = "pending";
           this.notify();
