@@ -5,6 +5,27 @@ const POPUP_GAP_PX = 4;
 const WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"];
 const WEEKDAY_NAMES = ["понеділок", "вівторок", "середа", "четвер", "пʼятниця", "субота", "неділя"];
 
+/**
+ * Прибирає позначку року «р.» в кінці рядка разом із пробілами перед нею
+ * ("листопад 2026 р." → "листопад 2026"). Без регулярного виразу, щоб уникнути
+ * повільного бектрекінгу на довгих рядках.
+ * @param {string} text
+ * @param {boolean} [dotOptional=false] чи прибирати також «р» без крапки
+ * @returns {string}
+ */
+function stripYearSuffix(text, dotOptional = false) {
+  let end = text.length;
+  if (text.endsWith(".")) {
+    end -= 1;
+  } else if (!dotOptional) {
+    return text;
+  }
+  if (text[end - 1] !== "р") {
+    return text;
+  }
+  return text.slice(0, end - 1).trimEnd();
+}
+
 const monthTitleFormat = new Intl.DateTimeFormat("uk-UA", { month: "long", year: "numeric" });
 const fullDateFormat = new Intl.DateTimeFormat("uk-UA", { day: "numeric", month: "long", year: "numeric" });
 const dayMonthFormat = new Intl.DateTimeFormat("uk-UA", { day: "numeric", month: "long" });
@@ -343,7 +364,7 @@ export class DateTimeField {
   }
 
   #renderPicker() {
-    const title = monthTitleFormat.format(this.viewMonth).replace(/\s*р\.$/, "");
+    const title = stripYearSuffix(monthTitleFormat.format(this.viewMonth));
     this.monthTitle.textContent = title.charAt(0).toLocaleUpperCase("uk-UA") + title.slice(1);
 
     const today = toIsoDate(new Date());
@@ -366,7 +387,7 @@ export class DateTimeField {
         day.className = "date-picker__day";
         day.dataset.iso = iso;
         day.textContent = String(cursor.getDate());
-        day.setAttribute("aria-label", fullDateFormat.format(cursor).replace(/\s*р\.$/, ""));
+        day.setAttribute("aria-label", stripYearSuffix(fullDateFormat.format(cursor)));
         if (cursor.getMonth() !== this.viewMonth.getMonth()) {
           day.classList.add("date-picker__day--outside");
         }
@@ -637,7 +658,7 @@ function createIconButton(className, label) {
  * @returns {string|null}
  */
 export function parseDate(raw) {
-  const text = String(raw ?? "").trim().toLocaleLowerCase("uk-UA").replace(/\s*р\.?$/, "");
+  const text = stripYearSuffix(String(raw ?? "").trim().toLocaleLowerCase("uk-UA"), true);
   let day;
   let month;
   let year;
