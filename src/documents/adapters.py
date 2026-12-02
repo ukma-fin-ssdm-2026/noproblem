@@ -260,6 +260,17 @@ class InMemoryVersionRepository:
     def __init__(self, store: InMemoryDocumentStore) -> None:
         self._store = store
 
+    def get(self, document_id: int, version_id: int) -> DocumentVersion | None:
+        with self._store.lock:
+            return next(
+                (
+                    version
+                    for version in self._store.versions.get(document_id, [])
+                    if version.id == version_id
+                ),
+                None,
+            )
+
     def add(self, version: DocumentVersion) -> DocumentVersion:
         store = self._store
         with store.lock:

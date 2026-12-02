@@ -18,6 +18,7 @@ from uuid import UUID
 from src.documents.errors import (
     DocumentNotFoundError,
     DocumentNotInTrashError,
+    DocumentVersionNotFoundError,
     IdempotencyConflictError,
     ParagraphLockedError,
     ParagraphNotFoundError,
@@ -152,6 +153,17 @@ class DocumentService:
         self._access.check(user_id, document_id, Action.VIEW)
         self._require_active(document_id)
         return self._versions.list(document_id, limit, offset)
+
+    def get_version(
+        self, user_id: UUID, document_id: int, version_id: int
+    ) -> DocumentVersion:
+        """Вміст версії активного документа для попереднього перегляду."""
+        self._access.check(user_id, document_id, Action.VIEW)
+        self._require_active(document_id)
+        version = self._versions.get(document_id, version_id)
+        if version is None:
+            raise DocumentVersionNotFoundError(document_id, version_id)
+        return version
 
     def rename(self, user_id: UUID, document_id: int, title: str) -> Document:
         """Змінює назву активного документа (FR-014)."""

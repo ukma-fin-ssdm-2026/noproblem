@@ -394,6 +394,164 @@ paths:
                 detail: Документ не знайдено.
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /api/v1/documents/{document_id}/versions:
+    get:
+      tags:
+      - documents
+      summary: Отримати історію версій документа
+      description: Повертає сторінку знімків активного документа, від найновішого
+        до найстарішого. Перегляд доступний користувачам із правом VIEW.
+      operationId: list_document_versions_api_v1_documents__document_id__versions_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: document_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          exclusiveMinimum: 0
+          description: Додатний ідентифікатор документа.
+          examples:
+          - 1
+          title: Document Id
+        description: Додатний ідентифікатор документа.
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          description: Максимальна кількість версій у відповіді.
+          examples:
+          - 20
+          default: 20
+          title: Limit
+        description: Максимальна кількість версій у відповіді.
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          description: Кількість новіших версій, які потрібно пропустити.
+          examples:
+          - 0
+          default: 0
+          title: Offset
+        description: Кількість новіших версій, які потрібно пропустити.
+      responses:
+        '200':
+          description: Історію версій отримано.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentVersionsResponse'
+        '401':
+          description: 'Не автентифіковано: відсутній або недійсний токен.'
+          content:
+            application/json:
+              example:
+                detail: Потрібна автентифікація.
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: Недостатньо прав для виконання цієї дії.
+          content:
+            application/json:
+              example:
+                detail: Недостатньо прав для цієї дії.
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Вхідні дані не пройшли валідацію.
+          content:
+            application/json:
+              example:
+                detail: Некоректні вхідні дані.
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: Документ або абзац не знайдено, або ресурс не перебуває в очікуваному
+            стані.
+          content:
+            application/json:
+              example:
+                detail: Документ не знайдено.
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /api/v1/documents/{document_id}/versions/{version_id}:
+    get:
+      tags:
+      - documents
+      summary: Переглянути версію документа
+      description: Повертає повний вміст вибраного знімка для попереднього перегляду.
+        Версія має належати вказаному активному документу.
+      operationId: read_document_version_api_v1_documents__document_id__versions__version_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: document_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          exclusiveMinimum: 0
+          description: Додатний ідентифікатор документа.
+          examples:
+          - 1
+          title: Document Id
+        description: Додатний ідентифікатор документа.
+      - name: version_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          exclusiveMinimum: 0
+          description: Додатний ідентифікатор версії.
+          title: Version Id
+        description: Додатний ідентифікатор версії.
+      responses:
+        '200':
+          description: Версію отримано.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentVersionResponse'
+        '401':
+          description: 'Не автентифіковано: відсутній або недійсний токен.'
+          content:
+            application/json:
+              example:
+                detail: Потрібна автентифікація.
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: Недостатньо прав для виконання цієї дії.
+          content:
+            application/json:
+              example:
+                detail: Недостатньо прав для цієї дії.
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Вхідні дані не пройшли валідацію.
+          content:
+            application/json:
+              example:
+                detail: Некоректні вхідні дані.
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: Документ або абзац не знайдено, або ресурс не перебуває в очікуваному
+            стані.
+          content:
+            application/json:
+              example:
+                detail: Документ не знайдено.
+              schema:
+                $ref: '#/components/schemas/ApiError'
   /api/v1/documents/{document_id}/restore:
     post:
       tags:
@@ -2506,6 +2664,73 @@ components:
       - title
       title: DocumentUpdate
       description: Поля для перейменування документа.
+    DocumentVersionResponse:
+      properties:
+        id:
+          type: integer
+          title: Id
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        author:
+          $ref: '#/components/schemas/VersionAuthorResponse'
+        paragraph_count:
+          type: integer
+          minimum: 0.0
+          title: Paragraph Count
+        paragraphs:
+          items:
+            $ref: '#/components/schemas/VersionParagraphResponse'
+          type: array
+          title: Paragraphs
+      type: object
+      required:
+      - id
+      - created_at
+      - author
+      - paragraph_count
+      - paragraphs
+      title: DocumentVersionResponse
+      description: Повний знімок для попереднього перегляду.
+    DocumentVersionSummaryResponse:
+      properties:
+        id:
+          type: integer
+          title: Id
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        author:
+          $ref: '#/components/schemas/VersionAuthorResponse'
+        paragraph_count:
+          type: integer
+          minimum: 0.0
+          title: Paragraph Count
+      type: object
+      required:
+      - id
+      - created_at
+      - author
+      - paragraph_count
+      title: DocumentVersionSummaryResponse
+      description: Метадані знімка для списку історії.
+    DocumentVersionsResponse:
+      properties:
+        versions:
+          items:
+            $ref: '#/components/schemas/DocumentVersionSummaryResponse'
+          type: array
+          title: Versions
+        pagination:
+          $ref: '#/components/schemas/PaginationInfo'
+      type: object
+      required:
+      - versions
+      - pagination
+      title: DocumentVersionsResponse
+      description: Сторінка історії версій документа.
     DocumentsResponse:
       properties:
         documents:
@@ -3045,6 +3270,49 @@ components:
       - msg
       - type
       title: ValidationError
+    VersionAuthorResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+          description: Ім'я автора або null, якщо його обліковий запис відсутній.
+      type: object
+      required:
+      - id
+      - name
+      title: VersionAuthorResponse
+      description: Автор знімка.
+    VersionParagraphResponse:
+      properties:
+        position:
+          type: integer
+          minimum: 0.0
+          title: Position
+        content:
+          type: string
+          title: Content
+        format_type:
+          type: string
+          enum:
+          - normal
+          - h1
+          - bullet
+          - ordered
+          - quote
+          title: Format Type
+      type: object
+      required:
+      - position
+      - content
+      - format_type
+      title: VersionParagraphResponse
+      description: Абзац у знімку версії.
     src__api__documents__AccessMode:
       type: string
       enum:

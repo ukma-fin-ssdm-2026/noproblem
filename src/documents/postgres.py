@@ -321,6 +321,16 @@ class PostgresVersionRepository:
     def __init__(self, pool: ConnectionPool) -> None:
         self._pool = pool
 
+    def get(self, document_id: int, version_id: int) -> DocumentVersion | None:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT id, document_id, author_id, created_at, paragraphs "
+                "FROM document_versions "
+                "WHERE document_id = %s AND id = %s",
+                (document_id, version_id),
+            ).fetchone()
+        return None if row is None else _to_document_version(row)
+
     def add(self, version: DocumentVersion) -> DocumentVersion:
         paragraphs = [
             {

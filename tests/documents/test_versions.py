@@ -58,6 +58,8 @@ def test_version_repository_adds_and_lists_newest_first(version_repository):
         )
     )
     assert first.paragraphs == SNAPSHOT
+    assert versions.get(document_id, first.id) == first
+    assert versions.get(document_id, first.id + 1) is None
     assert versions.latest(document_id) == first
 
     second = versions.add(

@@ -40,6 +40,17 @@ class ParagraphNotFoundError(DocumentsError):
         self.paragraph_id = paragraph_id
 
 
+class DocumentVersionNotFoundError(DocumentsError):
+    """Версії немає в активному документі."""
+
+    def __init__(self, document_id: int, version_id: int) -> None:
+        super().__init__(
+            f"Version {version_id} not found in document {document_id}."
+        )
+        self.document_id = document_id
+        self.version_id = version_id
+
+
 class ParagraphLockedError(DocumentsError):
     """Абзац заблокований іншим користувачем."""
 

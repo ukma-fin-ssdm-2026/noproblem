@@ -162,6 +162,10 @@ class ParagraphRepository(Protocol):
 class VersionRepository(Protocol):
     """Сховище незмінних знімків вмісту документів."""
 
+    def get(self, document_id: int, version_id: int) -> DocumentVersion | None:
+        """Повертає версію цього документа або ``None``."""
+        ...
+
     def add(self, version: DocumentVersion) -> DocumentVersion:
         """Зберігає знімок, призначає id і повертає збережену версію."""
         ...
