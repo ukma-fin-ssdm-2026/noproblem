@@ -189,6 +189,20 @@ def test_create_http_rejects_invalid_format_type(
     assert doc.contents() == ["A", "B", "C"]
 
 
+def test_create_http_accepts_initial_content_and_format_type(doc: Doc) -> None:
+    response = doc.client.post(
+        doc.url,
+        json={"content": "Хвіст списку", "format_type": "ordered"},
+        headers=doc.who,
+    )
+
+    assert response.status_code == 201
+    assert response.json()["content"] == "Хвіст списку"
+    assert response.json()["format_type"] == "ordered"
+    assert doc.listing()[-1]["content"] == "Хвіст списку"
+    assert doc.listing()[-1]["format_type"] == "ordered"
+
+
 # -- Переміщення та редагування ------------------------------------------
 
 

@@ -4,6 +4,16 @@ on:
   pull_request:
 
 jobs:
+  client-tests:
+    runs-on: [self-hosted, linux]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Client logic tests
+        run: node --test frontend/js/core/paragraph-format.test.mjs
+
   reliability-tests:
     runs-on: [self-hosted, linux]
     steps:

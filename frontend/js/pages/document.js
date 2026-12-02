@@ -18,6 +18,20 @@ import {
 } from "../api/documents.js";
 import { ApiError } from "../api/client.js";
 import { DocumentSaveQueue } from "../core/document-save-queue.js";
+import {
+  MAX_PARAGRAPH_LENGTH,
+  PARAGRAPH_FORMAT_CLASS_NAMES,
+  getActiveParagraph,
+  getEnterAction,
+  getFormatToolbarState,
+  getOrderedParagraphNumber,
+  isParagraphFormat,
+  normalizeParagraphFormat,
+  paragraphFormatClassName,
+  paragraphFormatLabel,
+  splitParagraphAt,
+  toggleParagraphFormat,
+} from "../core/paragraph-format.mjs";
 import { ParagraphLocks } from "../core/paragraph-locks.js";
 import { CollabCursors } from "../core/collab-cursors.js";
 import { setProfile, setupLogout, showToast } from "../core/app-shell.js";
@@ -27,7 +41,6 @@ import { clearSession } from "../core/session.js";
 import { buildLoginUrl } from "../core/return-url.js";
 
 const MAX_TITLE_LENGTH = 100;
-const MAX_PARAGRAPH_LENGTH = 10_000;
 const documentId = parseDocumentId();
 
 const elements = {
@@ -126,9 +139,11 @@ let accessRequestsLoadFailed = false;
 let accessRequestActionId = null;
 let noAccessStatus = "requestable";
 let canEdit = false;
+let activeParagraphId = null;
 let selectedParagraph = null;
 let retryLoad = loadDocument;
 let collabClient = null;
+const pendingParagraphSplits = new Set();
 const collabPresence = new Map();
 const saveQueue = new DocumentSaveQueue({
   onState: (state, error) => {
@@ -143,6 +158,7 @@ const paragraphLocks = new ParagraphLocks({
   getCanEdit: () => canEdit,
   getClient: () => collabClient,
   getPresenceName: (userId) => collabPresence.get(userId)?.name,
+  getIsBusy: (paragraphId) => pendingParagraphSplits.has(paragraphId),
 });
 const collabCursors = new CollabCursors({
   root: elements.paragraphList,
@@ -154,7 +170,6 @@ const paragraphEditTimers = new Map();
 const paragraphEditLastSentAt = new Map();
 const composingParagraphIds = new Set();
 const LIVE_EDIT_INTERVAL_MS = 200;
-const FORMAT_TYPES = new Set(["normal", "h1", "bullet", "ordered", "quote"]);
 
 const DOCUMENT_REFRESH_INTERVAL_MS = 300;
 const pendingDocumentChanges = new Set();
@@ -575,6 +590,7 @@ function startCollabClient() {
     }
     renderCollabPresence();
     paragraphLocks.welcome(collabClient.locks);
+    updateFormatToolbarState();
   });
 
   collabClient.on("presence", (presence) => {
@@ -598,16 +614,20 @@ function startCollabClient() {
   collabClient.on("state", (state) => {
     paragraphLocks.setOnline(state === "online");
     renderCollabState(state);
+    updateFormatToolbarState();
   });
 
   collabClient.on("lock.changed", (message) => {
     paragraphLocks.lockChanged(message);
+    updateFormatToolbarState();
   });
   collabClient.on("lock.granted", (message) => {
     paragraphLocks.lockGranted(message);
+    updateFormatToolbarState();
   });
   collabClient.on("lock.denied", (message) => {
     paragraphLocks.lockDenied(message);
+    updateFormatToolbarState();
   });
   collabClient.on("cursor", (message) => {
     collabCursors.cursor(message);
@@ -788,6 +808,7 @@ function renderParagraphList(paragraphs, preserveExisting) {
     focusState.textarea.scrollLeft = focusState.scrollLeft;
   }
   paragraphLocks.applyAll();
+  updateFormatToolbarState();
   collabCursors.renderAll();
   elements.paragraphsEmpty.hidden = paragraphs.length !== 0;
   const emptyDescription = elements.paragraphsEmpty.querySelector(".empty-state__description");
@@ -1018,8 +1039,7 @@ async function onParagraphKeyDown(event) {
     return;
   }
   const paragraphId = Number(textarea.dataset.paragraphId);
-  if (composingParagraphIds.has(paragraphId)) {
-    event.preventDefault();
+  if (event.isComposing || composingParagraphIds.has(paragraphId)) {
     return;
   }
 
@@ -1034,41 +1054,263 @@ async function onParagraphKeyDown(event) {
     return;
   }
 
+  const action = getEnterAction(
+    paragraph.format_type,
+    textarea.value,
+    textarea.selectionStart,
+  );
+  if (action.kind === "native") {
+    return;
+  }
   event.preventDefault();
-  if (textarea.value.trim() === "") {
+  if (action.kind === "exit-list") {
     await applyParagraphFormatFromToolbar(paragraphId, "normal");
     textarea.focus();
     return;
   }
 
-  if (!(await saveQueue.flushAll())) {
-    showToast("Спершу збережіть текст абзацу.", true);
+  if (pendingParagraphSplits.size > 0) {
     return;
   }
   if (!paragraphLocks.isLocallyGranted(paragraphId)) {
     showToast("Спочатку встановіть блокування абзацу.", true);
     return;
   }
+  const formatType = paragraph.format_type;
 
+  let split;
   try {
+    split = splitParagraphAt(
+      textarea.value,
+      textarea.selectionStart,
+      textarea.selectionEnd,
+    );
+  } catch (error) {
+    showToast(errorMessage(error, "Не вдалося поділити абзац."), true);
+    return;
+  }
+
+  pendingParagraphSplits.add(paragraphId);
+  setStructuralActionsBusy(true);
+  paragraphLocks.applyParagraph(paragraphId);
+  let createdParagraph = null;
+  let splitCommitted = false;
+  let retainCreatedLock = false;
+  try {
+    if (!(await saveQueue.flushAll())) {
+      showToast("Спершу збережіть текст абзацу.", true);
+      return;
+    }
+    await flushParagraphEdit(paragraphId);
+    if (!paragraphLocks.isLocallyGranted(paragraphId)) {
+      showToast("Блокування абзацу втрачено. Список не поділено.", true);
+      return;
+    }
+
     const index =
       (currentDocument.paragraphs ?? []).findIndex(
         (item) => item.id === paragraphId,
       ) + 1;
-    const created = await createParagraph(
+    if (index < 1) {
+      showToast("Не вдалося знайти абзац у документі.", true);
+      return;
+    }
+    createdParagraph = await createParagraph(
       documentId,
-      "",
+      split.after,
       index,
-      paragraph.format_type,
+      formatType,
     );
-    await reloadParagraphs();
+
+    const newLockGranted = await waitForParagraphLock(createdParagraph.id);
+    if (!newLockGranted) {
+      const rollback = await reconcileFailedParagraphSplit(
+        paragraphId,
+        createdParagraph.id,
+        textarea.value,
+        split,
+      );
+      showToast(
+        rollback.kind === "rolled-back"
+          ? "Не вдалося заблокувати новий абзац; створення скасовано."
+          : "Не вдалося заблокувати новий абзац. Початковий текст збережено; перевірте, чи не лишився дубль.",
+        true,
+      );
+      return;
+    }
+
+    try {
+      await updateParagraph(documentId, paragraphId, {
+        content: split.before,
+      });
+      splitCommitted = true;
+    } catch (error) {
+      const rollback = await reconcileFailedParagraphSplit(
+        paragraphId,
+        createdParagraph.id,
+        textarea.value,
+        split,
+      );
+      if (
+        rollback.kind === "committed" &&
+        !(error instanceof ApiError && error.status === 409)
+      ) {
+        splitCommitted = true;
+      } else {
+        handleWriteError(error, paragraphId);
+        showToast(
+          rollback.kind === "rolled-back"
+            ? errorMessage(error, "Не вдалося поділити абзац; зміни скасовано.")
+            : "Не вдалося підтвердити поділ. Початковий текст залишено у полі; перевірте документ перед продовженням.",
+          true,
+        );
+        return;
+      }
+    }
+
+    const savedParagraph = currentDocument.paragraphs?.find(
+      (item) => item.id === paragraphId,
+    );
+    if (savedParagraph) {
+      savedParagraph.content = split.before;
+    }
+    textarea.value = split.before;
+    scheduleParagraphEdit(paragraphId, split.before);
+    await flushParagraphEdit(paragraphId);
+
+    try {
+      await reloadParagraphs();
+    } catch (error) {
+      showToast(
+        errorMessage(
+          error,
+          "Поділ збережено, але не вдалося оновити список абзаців.",
+        ),
+        true,
+      );
+      return;
+    }
+
     const newTextarea = elements.paragraphList.querySelector(
-      `textarea[data-paragraph-id="${created.id}"]`,
+      `textarea[data-paragraph-id="${createdParagraph.id}"]`,
     );
-    newTextarea?.focus();
+    if (!newTextarea) {
+      showToast("Поділ збережено, але новий абзац не вдалося відкрити.", true);
+      return;
+    }
+    newTextarea.focus();
+    newTextarea.setSelectionRange(0, 0);
+    retainCreatedLock = true;
   } catch (error) {
     handleWriteError(error, paragraphId);
-    showToast("Не вдалося продовжити список.", true);
+    if (createdParagraph && !splitCommitted) {
+      const rollback = await reconcileFailedParagraphSplit(
+        paragraphId,
+        createdParagraph.id,
+        textarea.value,
+        split,
+      );
+      showToast(
+        rollback.kind === "rolled-back"
+          ? errorMessage(error, "Не вдалося продовжити список; зміни скасовано.")
+          : "Не вдалося завершити поділ. Початковий текст лишився у полі; перевірте документ.",
+        true,
+      );
+    } else {
+      showToast(
+        errorMessage(error, "Не вдалося продовжити список."),
+        true,
+      );
+    }
+  } finally {
+    pendingParagraphSplits.delete(paragraphId);
+    if (createdParagraph && !retainCreatedLock) {
+      paragraphLocks.release(createdParagraph.id);
+    }
+    if (document.activeElement === textarea) {
+      paragraphLocks.applyParagraph(paragraphId);
+    }
+    setStructuralActionsBusy(false);
+    paragraphLocks.applyAll();
+  }
+}
+
+async function waitForParagraphLock(paragraphId) {
+  paragraphLocks.acquire(paragraphId);
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline) {
+    if (paragraphLocks.isLocallyGranted(paragraphId)) {
+      return true;
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 25));
+  }
+  return paragraphLocks.isLocallyGranted(paragraphId);
+}
+
+async function reconcileFailedParagraphSplit(
+  paragraphId,
+  createdParagraphId,
+  originalContent,
+  split,
+) {
+  let paragraphs;
+  try {
+    paragraphs = (await listParagraphs(documentId)).paragraphs;
+  } catch (error) {
+    return { kind: "failed", error };
+  }
+
+  const source = paragraphs.find((item) => item.id === paragraphId);
+  const tail = paragraphs.find((item) => item.id === createdParagraphId);
+  if (!source) {
+    return { kind: "unresolved" };
+  }
+  if (source.content === split.before && tail?.content === split.after) {
+    return { kind: "committed" };
+  }
+  if (source.content === originalContent) {
+    if (!tail) {
+      return { kind: "rolled-back" };
+    }
+    if (tail.content !== split.after) {
+      return { kind: "unresolved" };
+    }
+    try {
+      await deleteParagraph(documentId, createdParagraphId);
+      await reloadParagraphs();
+      return { kind: "rolled-back" };
+    } catch (error) {
+      return { kind: "failed", error };
+    }
+  }
+  if (
+    source.content !== split.before ||
+    !paragraphLocks.isLocallyGranted(paragraphId)
+  ) {
+    return { kind: "unresolved" };
+  }
+
+  try {
+    await updateParagraph(documentId, paragraphId, {
+      content: originalContent,
+    });
+    const currentParagraph = currentDocument.paragraphs?.find(
+      (item) => item.id === paragraphId,
+    );
+    if (currentParagraph) {
+      currentParagraph.content = originalContent;
+    }
+    scheduleParagraphEdit(paragraphId, originalContent);
+    await flushParagraphEdit(paragraphId);
+    if (tail?.content === split.after) {
+      await deleteParagraph(documentId, createdParagraphId);
+      await reloadParagraphs();
+      return { kind: "rolled-back" };
+    }
+    await reloadParagraphs();
+    return tail ? { kind: "unresolved" } : { kind: "rolled-back" };
+  } catch (error) {
+    return { kind: "failed", error };
   }
 }
 
@@ -1078,18 +1320,22 @@ function onFormatToolbarClick(event) {
     return;
   }
   const formatType = button.dataset.format;
-  if (!FORMAT_TYPES.has(formatType)) {
+  if (!isParagraphFormat(formatType)) {
     return;
   }
-  const textarea = elements.paragraphList.querySelector(
-    "textarea[data-paragraph-id]:focus",
+  const paragraph = getActiveParagraph(
+    currentDocument?.paragraphs,
+    activeParagraphId,
   );
-  if (!textarea) {
+  if (!paragraph) {
     showToast("Спочатку встановіть курсор в абзаці.", true);
     return;
   }
-  const paragraphId = Number(textarea.dataset.paragraphId);
-  if (composingParagraphIds.has(paragraphId)) {
+  const paragraphId = paragraph.id;
+  if (
+    composingParagraphIds.has(paragraphId) ||
+    pendingParagraphSplits.has(paragraphId)
+  ) {
     return;
   }
   void applyParagraphFormatFromToolbar(paragraphId, formatType);
@@ -1120,19 +1366,22 @@ async function applyParagraphFormatFromToolbar(paragraphId, formatType) {
     return;
   }
 
-  const effectiveFormat =
-    paragraph.format_type === "h1" && formatType === "h1"
-      ? "normal"
-      : formatType;
+  const effectiveFormat = toggleParagraphFormat(
+    paragraph.format_type,
+    formatType,
+  );
   const startedAt = performance.now();
   paragraph.format_type = effectiveFormat;
   applyParagraphFormat(
     article,
     textarea,
     effectiveFormat,
-    getOrderedNumber(paragraphId),
+    getOrderedParagraphNumber(
+      currentDocument?.paragraphs,
+      paragraphId,
+    ),
   );
-  updateFormatToolbarState(effectiveFormat);
+  updateFormatToolbarState();
   const elapsed = performance.now() - startedAt;
 
   const key = paragraphKey(paragraphId);
@@ -1172,6 +1421,15 @@ async function applyParagraphFormatFromToolbar(paragraphId, formatType) {
 
 function onParagraphFocusOut(event) {
   const textarea = event.target.closest("textarea[data-paragraph-id]");
+  const nextTextarea = event.relatedTarget?.closest?.(
+    "textarea[data-paragraph-id]",
+  );
+  if (nextTextarea) {
+    activeParagraphId = Number(nextTextarea.dataset.paragraphId);
+  } else if (!elements.formatToolbar?.contains(event.relatedTarget)) {
+    activeParagraphId = null;
+  }
+  updateFormatToolbarState();
   if (textarea && canEdit) {
     void paragraphLocks.focusOut(
       textarea,
@@ -1555,59 +1813,51 @@ async function refreshParagraphChanges() {
 
   paragraphLocks.applyAll();
   elements.paragraphsEmpty.hidden = result.paragraphs.length !== 0;
+  updateFormatToolbarState();
 }
 
-function getOrderedNumber(paragraphId) {
-  let orderedNumber = 0;
-  for (const paragraph of currentDocument?.paragraphs ?? []) {
-    if (paragraph.format_type === "ordered") {
-      orderedNumber += 1;
-    } else {
-      orderedNumber = 0;
-    }
-    if (paragraph.id === paragraphId) {
-      return orderedNumber;
-    }
+function updateFormatToolbarState() {
+  const paragraph = getActiveParagraph(
+    currentDocument?.paragraphs,
+    activeParagraphId,
+  );
+  if (!paragraph) {
+    activeParagraphId = null;
   }
-  return 1;
-}
-
-function updateFormatToolbarState(formatType) {
-  const labels = {
-    normal: "Звичайний текст",
-    h1: "Заголовок H1",
-    bullet: "Маркований список",
-    ordered: "Нумерований список",
-    quote: "Цитата",
-  };
+  const state = getFormatToolbarState({
+    paragraph,
+    canEdit,
+    foreignLocked: paragraph
+      ? paragraphLocks.isLockedByOther(paragraph.id)
+      : false,
+  });
   if (elements.formatToolbarStyle) {
     elements.formatToolbarStyle.textContent =
-      labels[formatType] ?? labels.normal;
+      paragraphFormatLabel(state.formatType);
   }
   elements.formatToolbar
     ?.querySelectorAll("[data-format]")
     .forEach((button) => {
-      button.setAttribute(
-        "aria-pressed",
-        String(button.dataset.format === formatType),
-      );
+      const buttonState = state.buttons[button.dataset.format];
+      button.disabled = buttonState?.disabled ?? true;
+      button.setAttribute("aria-pressed", buttonState?.ariaPressed ?? "false");
     });
 }
 
 function updateFormatToolbarFromFocusedParagraph(event) {
   const textarea = event.target.closest("textarea[data-paragraph-id]");
-  if (!textarea) {
-    return;
-  }
-  const paragraphId = Number(textarea.dataset.paragraphId);
-  const paragraph = currentDocument?.paragraphs?.find(
-    (item) => item.id === paragraphId,
-  );
-  updateFormatToolbarState(paragraph?.format_type ?? "normal");
+  const paragraph = textarea
+    ? getActiveParagraph(
+        currentDocument?.paragraphs,
+        Number(textarea.dataset.paragraphId),
+      )
+    : null;
+  activeParagraphId = paragraph?.id ?? null;
+  updateFormatToolbarState();
 }
 
 function applyParagraphFormat(article, textarea, formatType, orderedNumber) {
-  const format = FORMAT_TYPES.has(formatType) ? formatType : "normal";
+  const format = normalizeParagraphFormat(formatType);
   article.dataset.formatType = format;
   article.dataset.formatOrderedNumber =
     format === "ordered" ? String(orderedNumber ?? 1) : "";
@@ -1620,32 +1870,19 @@ function applyParagraphFormat(article, textarea, formatType, orderedNumber) {
   marker.setAttribute("aria-hidden", "true");
 
   if (format === "h1") {
-    article.classList.add("document-paragraph--h1");
     marker.textContent = "";
   } else if (format === "bullet") {
-    article.classList.add("document-paragraph--bullet");
     marker.textContent = "•";
   } else if (format === "ordered") {
-    article.classList.add("document-paragraph--ordered");
     marker.textContent = `${orderedNumber ?? 1}.`;
   } else if (format === "quote") {
-    article.classList.add("document-paragraph--quote");
     marker.textContent = "";
-  } else {
-    article.classList.add("document-paragraph--normal");
   }
 
-  for (const className of [
-    "document-paragraph--normal",
-    "document-paragraph--h1",
-    "document-paragraph--bullet",
-    "document-paragraph--ordered",
-    "document-paragraph--quote",
-  ]) {
-    if (className !== `document-paragraph--${format}`) {
-      article.classList.remove(className);
-    }
+  for (const className of PARAGRAPH_FORMAT_CLASS_NAMES) {
+    article.classList.remove(className);
   }
+  article.classList.add(paragraphFormatClassName(format));
 
   if (format === "bullet" || format === "ordered") {
     article.insertBefore(marker, textarea.parentElement);
@@ -2390,11 +2627,7 @@ async function createNewDocument() {
 }
 
 function setFormatToolbarEnabled() {
-  elements.formatToolbar
-    ?.querySelectorAll("[data-format]")
-    .forEach((button) => {
-      button.disabled = false;
-    });
+  updateFormatToolbarState();
 }
 
 function setReadOnly(message) {
@@ -2415,6 +2648,7 @@ function setReadOnly(message) {
     controls.remove();
   });
   paragraphLocks.applyAll();
+  updateFormatToolbarState();
   elements.readonlyMessage.textContent = message;
   elements.readonlyBanner.hidden = false;
   elements.actions.hidden = true;
@@ -2429,6 +2663,7 @@ function handleWriteError(error, paragraphId = null) {
   } else if (error instanceof ApiError && error.status === 409) {
     if (Number.isSafeInteger(paragraphId)) {
       paragraphLocks.markRestConflict(paragraphId);
+      updateFormatToolbarState();
       showToast("Абзац зараз редагує інший користувач", true);
     }
   }
