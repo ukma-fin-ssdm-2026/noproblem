@@ -12,7 +12,7 @@ jobs:
         with:
           node-version: "22"
       - name: Client logic tests
-        run: node --test frontend/js/core/paragraph-format.test.mjs
+        run: node --test frontend/js/core/paragraph-format.test.mjs frontend/js/core/document-save-queue.test.mjs
 
   reliability-tests:
     runs-on: [self-hosted, linux]

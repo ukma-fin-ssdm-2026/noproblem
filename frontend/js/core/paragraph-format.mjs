@@ -101,6 +101,24 @@ export function splitParagraphAt(content, selectionStart, selectionEnd = selecti
   };
 }
 
+export function shouldPreserveParagraphContent({
+  isFocused,
+  hasLocalLock,
+  hasPendingSave,
+}) {
+  return Boolean(hasPendingSave || (isFocused && hasLocalLock));
+}
+
+export function rollbackRejectedParagraphFormat(
+  currentFormat,
+  rejectedFormat,
+  previousFormat,
+) {
+  return currentFormat === rejectedFormat
+    ? normalizeParagraphFormat(previousFormat)
+    : normalizeParagraphFormat(currentFormat);
+}
+
 function snapBeforeSurrogatePair(content, offset) {
   const previous = content.charCodeAt(offset - 1);
   const current = content.charCodeAt(offset);
@@ -126,11 +144,13 @@ export function getFormatToolbarState({
   paragraph,
   canEdit,
   foreignLocked,
+  busy = false,
 }) {
   const activeFormat = normalizeParagraphFormat(
     paragraph?.format_type ?? formatType,
   );
-  const disabled = !canEdit || !paragraph || Boolean(foreignLocked);
+  const disabled =
+    !canEdit || !paragraph || Boolean(foreignLocked) || Boolean(busy);
   const buttons = Object.fromEntries(
     PARAGRAPH_FORMAT_TYPES.map((type) => [
       type,

@@ -9,6 +9,8 @@ import {
   getOrderedParagraphNumber,
   normalizeParagraphFormat,
   paragraphFormatClassName,
+  rollbackRejectedParagraphFormat,
+  shouldPreserveParagraphContent,
   splitParagraphAt,
   toggleParagraphFormat,
 } from "./paragraph-format.mjs";
@@ -192,6 +194,56 @@ test("toolbar exposes the active format with aria-pressed", () => {
   assert.equal(state.buttons.ordered.disabled, false);
   assert.equal(state.buttons.ordered.ariaPressed, "true");
   assert.equal(state.buttons.quote.ariaPressed, "false");
+});
+
+test("toolbar buttons are disabled while a format update is pending", () => {
+  const state = getFormatToolbarState({
+    canEdit: true,
+    paragraph: { format_type: "quote" },
+    foreignLocked: false,
+    busy: true,
+  });
+
+  assert.equal(state.buttons.quote.disabled, true);
+  assert.equal(state.buttons.quote.ariaPressed, "true");
+});
+
+test("pending local text is protected from remote paragraph refreshes", () => {
+  assert.equal(
+    shouldPreserveParagraphContent({
+      isFocused: false,
+      hasLocalLock: false,
+      hasPendingSave: true,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldPreserveParagraphContent({
+      isFocused: true,
+      hasLocalLock: true,
+      hasPendingSave: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldPreserveParagraphContent({
+      isFocused: false,
+      hasLocalLock: false,
+      hasPendingSave: false,
+    }),
+    false,
+  );
+});
+
+test("a rejected format change rolls back without undoing a later format", () => {
+  assert.equal(
+    rollbackRejectedParagraphFormat("quote", "quote", "normal"),
+    "normal",
+  );
+  assert.equal(
+    rollbackRejectedParagraphFormat("h1", "quote", "normal"),
+    "h1",
+  );
 });
 
 test("paragraph lock state identifies foreign and unknown locks", () => {

@@ -29,6 +29,8 @@ import {
   normalizeParagraphFormat,
   paragraphFormatClassName,
   paragraphFormatLabel,
+  rollbackRejectedParagraphFormat,
+  shouldPreserveParagraphContent,
   splitParagraphAt,
   toggleParagraphFormat,
 } from "../core/paragraph-format.mjs";
@@ -144,6 +146,8 @@ let selectedParagraph = null;
 let retryLoad = loadDocument;
 let collabClient = null;
 const pendingParagraphSplits = new Set();
+const pendingParagraphFormatSaves = new Set();
+const paragraphFormatRequestVersions = new Map();
 const collabPresence = new Map();
 const saveQueue = new DocumentSaveQueue({
   onState: (state, error) => {
@@ -655,8 +659,13 @@ function startCollabClient() {
     );
     collabCursors.paragraphUpdated(message.paragraph_id);
     if (
-      textarea === document.activeElement &&
-      paragraphLocks.isLocallyGranted(message.paragraph_id)
+      shouldPreserveParagraphContent({
+        isFocused: textarea === document.activeElement,
+        hasLocalLock: paragraphLocks.isLocallyGranted(message.paragraph_id),
+        hasPendingSave: saveQueue.entries.has(
+          paragraphKey(message.paragraph_id),
+        ),
+      })
     ) {
       return;
     }
@@ -1334,7 +1343,8 @@ function onFormatToolbarClick(event) {
   const paragraphId = paragraph.id;
   if (
     composingParagraphIds.has(paragraphId) ||
-    pendingParagraphSplits.has(paragraphId)
+    pendingParagraphSplits.has(paragraphId) ||
+    pendingParagraphFormatSaves.has(paragraphId)
   ) {
     return;
   }
@@ -1342,81 +1352,138 @@ function onFormatToolbarClick(event) {
 }
 
 async function applyParagraphFormatFromToolbar(paragraphId, formatType) {
-  if (!paragraphLocks.isLocallyGranted(paragraphId)) {
-    const acquired = await new Promise((resolve) => {
-      paragraphLocks.acquire(paragraphId);
-      window.setTimeout(() => {
-        resolve(paragraphLocks.isLocallyGranted(paragraphId));
-      }, 300);
-    });
-    if (!acquired) {
-      showToast("Абзац редагує інший користувач.", true);
-      return;
-    }
-  }
-
-  const paragraph = currentDocument?.paragraphs?.find(
-    (item) => item.id === paragraphId,
-  );
-  const article = elements.paragraphList.querySelector(
-    `.document-paragraph[data-paragraph-id="${paragraphId}"]`,
-  );
-  const textarea = article?.querySelector("textarea[data-paragraph-id]");
-  if (!paragraph || !article || !textarea) {
+  if (pendingParagraphFormatSaves.has(paragraphId)) {
     return;
   }
-
-  const effectiveFormat = toggleParagraphFormat(
-    paragraph.format_type,
-    formatType,
-  );
-  const startedAt = performance.now();
-  paragraph.format_type = effectiveFormat;
-  applyParagraphFormat(
-    article,
-    textarea,
-    effectiveFormat,
-    getOrderedParagraphNumber(
-      currentDocument?.paragraphs,
-      paragraphId,
-    ),
-  );
+  pendingParagraphFormatSaves.add(paragraphId);
   updateFormatToolbarState();
-  const elapsed = performance.now() - startedAt;
-
-  const key = paragraphKey(paragraphId);
-  const value = {
-    content: textarea.value,
-    formatType: effectiveFormat,
-  };
-  const save = async (payload) => {
-    try {
-      await updateParagraph(documentId, paragraphId, {
-        content: payload.content,
-        format_type: payload.formatType,
+  try {
+    if (!paragraphLocks.isLocallyGranted(paragraphId)) {
+      const acquired = await new Promise((resolve) => {
+        paragraphLocks.acquire(paragraphId);
+        window.setTimeout(() => {
+          resolve(paragraphLocks.isLocallyGranted(paragraphId));
+        }, 300);
       });
-      const savedParagraph = currentDocument.paragraphs?.find(
-        (item) => item.id === paragraphId,
-      );
-      if (savedParagraph) {
-        savedParagraph.content = payload.content;
-        savedParagraph.format_type = payload.formatType;
+      if (!acquired) {
+        showToast("Абзац редагує інший користувач.", true);
+        return;
       }
-    } catch (error) {
-      handleWriteError(error, paragraphId);
-      throw error;
     }
-  };
-  saveQueue.set(key, value, save);
-  void saveQueue.flush(key);
-  window.requestAnimationFrame(() => {
-    if (elapsed > 100) {
-      console.info(
-        "Локальна зміна формату перевищила 100 мс:",
-        Math.round(elapsed),
-      );
+
+    const paragraph = currentDocument?.paragraphs?.find(
+      (item) => item.id === paragraphId,
+    );
+    const article = elements.paragraphList.querySelector(
+      `.document-paragraph[data-paragraph-id="${paragraphId}"]`,
+    );
+    const textarea = article?.querySelector("textarea[data-paragraph-id]");
+    if (!paragraph || !article || !textarea) {
+      return;
     }
-  });
+
+    const previousFormat = paragraph.format_type;
+    const effectiveFormat = toggleParagraphFormat(
+      previousFormat,
+      formatType,
+    );
+    const requestVersion =
+      (paragraphFormatRequestVersions.get(paragraphId) ?? 0) + 1;
+    paragraphFormatRequestVersions.set(paragraphId, requestVersion);
+    const startedAt = performance.now();
+    paragraph.format_type = effectiveFormat;
+    applyParagraphFormat(
+      article,
+      textarea,
+      effectiveFormat,
+      getOrderedParagraphNumber(
+        currentDocument?.paragraphs,
+        paragraphId,
+      ),
+    );
+    updateFormatToolbarState();
+    const elapsed = performance.now() - startedAt;
+
+    const key = paragraphKey(paragraphId);
+    const value = {
+      content: textarea.value,
+      formatType: effectiveFormat,
+    };
+    const save = async (payload) => {
+      try {
+        await updateParagraph(documentId, paragraphId, {
+          content: payload.content,
+          format_type: payload.formatType,
+        });
+        const savedParagraph = currentDocument.paragraphs?.find(
+          (item) => item.id === paragraphId,
+        );
+        if (savedParagraph) {
+          savedParagraph.content = payload.content;
+          savedParagraph.format_type = payload.formatType;
+        }
+      } catch (error) {
+        const currentParagraph = currentDocument?.paragraphs?.find(
+          (item) => item.id === paragraphId,
+        );
+        if (
+          error instanceof ApiError &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          paragraphFormatRequestVersions.get(paragraphId) === requestVersion &&
+          currentParagraph?.format_type === payload.formatType
+        ) {
+          const restoredFormat = rollbackRejectedParagraphFormat(
+            currentParagraph.format_type,
+            payload.formatType,
+            previousFormat,
+          );
+          currentParagraph.format_type = restoredFormat;
+          const currentArticle = elements.paragraphList.querySelector(
+            `.document-paragraph[data-paragraph-id="${paragraphId}"]`,
+          );
+          const currentTextarea = currentArticle?.querySelector(
+            "textarea[data-paragraph-id]",
+          );
+          if (currentArticle && currentTextarea) {
+            applyParagraphFormat(
+              currentArticle,
+              currentTextarea,
+              restoredFormat,
+              getOrderedParagraphNumber(
+                currentDocument?.paragraphs,
+                paragraphId,
+              ),
+            );
+          }
+          saveQueue.set(
+            key,
+            {
+              content: currentTextarea?.value ?? textarea.value,
+              formatType: restoredFormat,
+            },
+            save,
+          );
+          updateFormatToolbarState();
+        }
+        handleWriteError(error, paragraphId);
+        throw error;
+      }
+    };
+    saveQueue.set(key, value, save);
+    await saveQueue.flush(key);
+    window.requestAnimationFrame(() => {
+      if (elapsed > 100) {
+        console.info(
+          "Локальна зміна формату перевищила 100 мс:",
+          Math.round(elapsed),
+        );
+      }
+    });
+  } finally {
+    pendingParagraphFormatSaves.delete(paragraphId);
+    updateFormatToolbarState();
+  }
 }
 
 function onParagraphFocusOut(event) {
@@ -1782,10 +1849,12 @@ async function refreshParagraphChanges() {
     }
 
     const oldParagraph = previous.get(paragraph.id);
-    const isActiveLocalEdit =
-      textarea === document.activeElement &&
-      paragraphLocks.isLocallyGranted(paragraph.id);
-    if (!isActiveLocalEdit && textarea.value !== paragraph.content) {
+    const preserveLocalContent = shouldPreserveParagraphContent({
+      isFocused: textarea === document.activeElement,
+      hasLocalLock: paragraphLocks.isLocallyGranted(paragraph.id),
+      hasPendingSave: saveQueue.entries.has(paragraphKey(paragraph.id)),
+    });
+    if (!preserveLocalContent && textarea.value !== paragraph.content) {
       const selectionStart = textarea.selectionStart;
       const selectionEnd = textarea.selectionEnd;
       textarea.value = paragraph.content;
@@ -1827,6 +1896,9 @@ function updateFormatToolbarState() {
   const state = getFormatToolbarState({
     paragraph,
     canEdit,
+    busy: paragraph
+      ? pendingParagraphFormatSaves.has(paragraph.id)
+      : false,
     foreignLocked: paragraph
       ? paragraphLocks.isLockedByOther(paragraph.id)
       : false,

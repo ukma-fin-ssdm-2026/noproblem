@@ -194,7 +194,7 @@ export class DocumentSaveQueue {
         }
         entry.inFlight = false;
         entry.promise = null;
-        if (error?.status === 409) {
+        if (error?.status >= 400 && error?.status < 500) {
           entry.retryable = false;
           entry.status = "error";
           this.notify(error);
