@@ -266,6 +266,39 @@ def test_paragraph_format_defaults_to_normal(repos: Repositories) -> None:
     assert paragraph.format_type is ParagraphFormat.NORMAL
 
 
+def test_paragraph_partial_updates_and_moves_preserve_format(
+    repos: Repositories,
+) -> None:
+    document_id = new_document(repos, "partial-paragraph-format").id
+    first = repos.paragraphs.insert(
+        document_id, None, "Перший", ParagraphFormat.ORDERED
+    )
+    second = repos.paragraphs.insert(
+        document_id, None, "Другий", ParagraphFormat.QUOTE
+    )
+
+    edited = repos.paragraphs.update(document_id, first.id, "Оновлений", None)
+    assert edited is not None
+    assert edited.content == "Оновлений"
+    assert edited.format_type is ParagraphFormat.ORDERED
+
+    reformatted = repos.paragraphs.update(
+        document_id, first.id, None, None, ParagraphFormat.H1
+    )
+    assert reformatted is not None
+    assert reformatted.content == "Оновлений"
+    assert reformatted.format_type is ParagraphFormat.H1
+
+    moved = repos.paragraphs.update(document_id, first.id, None, 1)
+    assert moved is not None
+    assert moved.format_type is ParagraphFormat.H1
+    assert repos.paragraphs.delete(document_id, second.id) is True
+    remaining = repos.paragraphs.list_for_document(document_id)
+    assert [(item.content, item.format_type) for item in remaining] == [
+        ("Оновлений", ParagraphFormat.H1)
+    ]
+
+
 def test_update_moves_and_edits_paragraph(repos: Repositories) -> None:
     document_id = with_paragraphs(repos, "a", "b", "c")
     first_id = repos.paragraphs.list_for_document(document_id)[0].id

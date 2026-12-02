@@ -14,7 +14,11 @@ from src.documents.adapters import (
     InMemoryVersionRepository,
 )
 from src.documents.bootstrap import build_documents
-from src.documents.models import DocumentVersion, VersionParagraph
+from src.documents.models import (
+    DocumentVersion,
+    ParagraphFormat,
+    VersionParagraph,
+)
 from src.documents.postgres import (
     PostgresDocumentRepository,
     PostgresVersionRepository,
@@ -27,7 +31,13 @@ NOW = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
 AUTHOR = UUID("00000000-0000-0000-0000-000000000001")
 OTHER_AUTHOR = UUID("00000000-0000-0000-0000-000000000002")
 THIRD_AUTHOR = UUID("00000000-0000-0000-0000-000000000003")
-SNAPSHOT = (VersionParagraph(position=0, content="Перший"),)
+SNAPSHOT = (
+    VersionParagraph(
+        position=0,
+        content="Перший",
+        format_type=ParagraphFormat.BULLET,
+    ),
+)
 
 
 @pytest.fixture(params=["memory", "postgres"])
@@ -192,13 +202,16 @@ def test_document_service_snapshots_paragraph_edits(
 ) -> None:
     module = build_documents(env.access, clock=env.clock)
     document_id = module.service.create(AUTHOR, "service", "Текст").document.id
-    paragraph = module.service.add_paragraph(AUTHOR, document_id, "A", None)
+    paragraph = module.service.add_paragraph(
+        AUTHOR, document_id, "A", None, ParagraphFormat.H1
+    )
 
     first = module.service.list_versions(
         AUTHOR, document_id, limit=10, offset=0
     )
     assert first.total == 1
     assert [item.content for item in first.items[0].paragraphs] == ["A"]
+    assert first.items[0].paragraphs[0].format_type is ParagraphFormat.H1
 
     env.clock.advance(minutes=4, seconds=59)
     module.service.update_paragraph(
@@ -211,7 +224,12 @@ def test_document_service_snapshots_paragraph_edits(
 
     env.clock.advance(seconds=1)
     module.service.update_paragraph(
-        AUTHOR, document_id, paragraph.id, content="C", position=None
+        AUTHOR,
+        document_id,
+        paragraph.id,
+        content="C",
+        position=None,
+        format_type=ParagraphFormat.QUOTE,
     )
     env.access.grant_owner(document_id, OTHER_AUTHOR)
     env.clock.advance(seconds=1)
@@ -223,12 +241,15 @@ def test_document_service_snapshots_paragraph_edits(
     )
     assert versions.total == 3
     assert [item.content for item in versions.items[0].paragraphs] == ["D"]
+    assert versions.items[0].paragraphs[0].format_type is ParagraphFormat.QUOTE
     assert [item.content for item in versions.items[1].paragraphs] == ["C"]
+    assert versions.items[1].paragraphs[0].format_type is ParagraphFormat.QUOTE
     older = module.service.list_versions(
         AUTHOR, document_id, limit=2, offset=2
     )
     assert older.total == 3
     assert [item.content for item in older.items[0].paragraphs] == ["A"]
+    assert older.items[0].paragraphs[0].format_type is ParagraphFormat.H1
 
     with pytest.raises(AccessDeniedError):
         module.service.list_versions(

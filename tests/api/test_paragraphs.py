@@ -20,6 +20,17 @@ from tests.api.helpers import API, create_document, paragraphs_url, sign_up
 from tests.fakes import FakeClock
 
 Headers = dict[str, str]
+INVALID_FORMAT_TYPES = (
+    "",
+    " ",
+    "H1",
+    "heading",
+    " bullet ",
+    None,
+    17,
+    "<img src=x onerror=alert(1)>",
+    "<script>alert(1)</script>",
+)
 
 
 class Doc:
@@ -128,15 +139,11 @@ def test_create_schema_defaults_format_type_to_normal() -> None:
 
 @pytest.mark.parametrize(
     "format_type",
-    [
-        "",
-        "H1",
-        "heading",
-        "<img src=x onerror=alert(1)>",
-        "<script>alert(1)</script>",
-    ],
+    INVALID_FORMAT_TYPES,
 )
-def test_create_schema_rejects_invalid_format_type(format_type: str) -> None:
+def test_create_schema_rejects_invalid_format_type(
+    format_type: object,
+) -> None:
     with pytest.raises(ValidationError):
         ParagraphCreate(content="Текст", format_type=format_type)
 
@@ -153,31 +160,21 @@ def test_update_defaults_format_type_to_unchanged() -> None:
 
 @pytest.mark.parametrize(
     "format_type",
-    [
-        "",
-        "H1",
-        "heading",
-        "<img src=x onerror=alert(1)>",
-        "<script>alert(1)</script>",
-    ],
+    INVALID_FORMAT_TYPES,
 )
-def test_update_schema_rejects_invalid_format_type(format_type: str) -> None:
+def test_update_schema_rejects_invalid_format_type(
+    format_type: object,
+) -> None:
     with pytest.raises(ValidationError):
         ParagraphUpdate(format_type=format_type)
 
 
 @pytest.mark.parametrize(
     "format_type",
-    [
-        "",
-        "H1",
-        "heading",
-        "<img src=x onerror=alert(1)>",
-        "<script>alert(1)</script>",
-    ],
+    INVALID_FORMAT_TYPES,
 )
 def test_create_http_rejects_invalid_format_type(
-    doc: Doc, format_type: str
+    doc: Doc, format_type: object
 ) -> None:
     response = doc.client.post(
         doc.url,
@@ -239,12 +236,24 @@ def test_move_out_of_range_is_rejected(doc: Doc, new_position: int) -> None:
 
 
 def test_edit_content_keeps_position(doc: Doc) -> None:
+    format_response = doc.client.patch(
+        doc.item("B"), json={"format_type": "ordered"}, headers=doc.who
+    )
+    assert format_response.status_code == 200
+
     response = doc.client.patch(
         doc.item("B"), json={"content": "B2"}, headers=doc.who
     )
     assert response.status_code == 200
     assert response.json()["position"] == 1
+    assert response.json()["format_type"] == "ordered"
     assert doc.contents() == ["A", "B2", "C"]
+    assert (
+        next(item for item in doc.listing() if item["id"] == doc.ids["B"])[
+            "format_type"
+        ]
+        == "ordered"
+    )
 
 
 @pytest.mark.parametrize(
@@ -259,10 +268,12 @@ def test_edit_format_type(doc: Doc, format_type: str) -> None:
     )
 
     assert response.status_code == 200
+    assert response.json()["content"] == "B"
     assert response.json()["format_type"] == format_type
     paragraph = next(
         item for item in doc.listing() if item["id"] == doc.ids["B"]
     )
+    assert paragraph["content"] == "B"
     assert paragraph["format_type"] == format_type
 
 
@@ -280,9 +291,11 @@ def test_edit_content_and_format_type_together(doc: Doc) -> None:
 
 @pytest.mark.parametrize(
     "format_type",
-    ["", "H1", "heading", "<script>", "<img src=x>"],
+    INVALID_FORMAT_TYPES,
 )
-def test_edit_rejects_invalid_format_type(doc: Doc, format_type: str) -> None:
+def test_edit_rejects_invalid_format_type(
+    doc: Doc, format_type: object
+) -> None:
     response = doc.client.patch(
         doc.item("A"),
         json={"format_type": format_type},
@@ -379,7 +392,7 @@ def test_guest_cannot_change_format_type(
     document_id = create_document(client, olena, "Гостьовий доступ")
     created = client.post(
         paragraphs_url(document_id),
-        json={"content": "Текст"},
+        json={"content": "Текст", "format_type": "h1"},
         headers=olena,
     )
     assert created.status_code == 201
@@ -390,14 +403,36 @@ def test_guest_cannot_change_format_type(
         headers=olena,
     )
     assert shared.status_code == 200
+    paragraph_url = f"{paragraphs_url(document_id)}/{created.json()['id']}"
+    visible = client.get(paragraph_url, headers=guest)
+    assert visible.status_code == 200
+    assert visible.json()["format_type"] == "h1"
 
     response = client.patch(
-        f"{paragraphs_url(document_id)}/{created.json()['id']}",
-        json={"format_type": "h1"},
+        paragraph_url,
+        json={"format_type": "quote"},
         headers=guest,
     )
 
     assert response.status_code == 403
+    assert (
+        client.get(paragraph_url, headers=olena).json()["format_type"] == "h1"
+    )
+
+
+def test_user_without_access_cannot_change_format_type(
+    client: TestClient, olena: Headers, doc: Doc
+) -> None:
+    stranger = sign_up(client, "format-stranger@example.com", "Сторонній")
+
+    response = client.patch(
+        doc.item("A"),
+        json={"format_type": "h1"},
+        headers=stranger,
+    )
+
+    assert response.status_code == 403
+    assert doc.listing()[0]["format_type"] == "normal"
 
 
 def test_foreign_lock_rejects_format_change(doc: Doc) -> None:
@@ -411,6 +446,50 @@ def test_foreign_lock_rejects_format_change(doc: Doc) -> None:
     )
 
     assert response.status_code == 409
+    assert doc.listing()[0]["format_type"] == "normal"
+
+
+def test_move_delete_and_document_restore_preserve_format_types(
+    doc: Doc,
+) -> None:
+    for text, format_type in (
+        ("A", "bullet"),
+        ("B", "ordered"),
+        ("C", "quote"),
+    ):
+        response = doc.client.patch(
+            doc.item(text),
+            json={"format_type": format_type},
+            headers=doc.who,
+        )
+        assert response.status_code == 200
+
+    moved = doc.client.patch(
+        doc.item("A"), json={"position": 2}, headers=doc.who
+    )
+    assert moved.status_code == 200
+    assert moved.json()["format_type"] == "bullet"
+    assert [item["format_type"] for item in doc.listing()] == [
+        "ordered",
+        "quote",
+        "bullet",
+    ]
+
+    document_url = f"{API}/documents/{doc.id}"
+    assert doc.client.delete(document_url, headers=doc.who).status_code == 204
+    restored = doc.client.post(f"{document_url}/restore", headers=doc.who)
+    assert restored.status_code == 200
+    assert [item["format_type"] for item in doc.listing()] == [
+        "ordered",
+        "quote",
+        "bullet",
+    ]
+
+    deleted = doc.client.delete(doc.item("B"), headers=doc.who)
+    assert deleted.status_code == 204
+    remaining = doc.listing()
+    assert [item["format_type"] for item in remaining] == ["quote", "bullet"]
+    assert [item["id"] for item in remaining] == [doc.ids["C"], doc.ids["A"]]
 
 
 # -- Видалення ------------------------------------------------------------
