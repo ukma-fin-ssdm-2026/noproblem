@@ -33,6 +33,7 @@ from src.api.common import (
 )
 from src.api.security import get_access, get_iam, require_user
 from src.documents.errors import (
+    DocumentLockedError,
     DocumentNotFoundError,
     DocumentNotInTrashError,
     DocumentVersionNotFoundError,
@@ -305,6 +306,14 @@ class DocumentVersionResponse(DocumentVersionSummaryResponse):
     paragraphs: list[VersionParagraphResponse]
 
 
+class DocumentVersionRestoreResponse(BaseModel):
+    """Результат відновлення знімка."""
+
+    restored_from_version_id: int
+    new_version_id: int
+    created_at: datetime
+
+
 COMMON_ERROR_RESPONSES = {
     **AUTH_ERROR_RESPONSES,
     status.HTTP_422_UNPROCESSABLE_CONTENT: VALIDATION_ERROR_RESPONSE,
@@ -438,6 +447,11 @@ DOCUMENT_ERROR_RESPONSES: tuple[tuple[type[DocumentsError], int, str], ...] = (
         ParagraphNotFoundError,
         status.HTTP_404_NOT_FOUND,
         "Абзац з id={paragraph_id} не знайдено в документі {document_id}.",
+    ),
+    (
+        DocumentLockedError,
+        status.HTTP_409_CONFLICT,
+        "Документ зараз редагується. Спробуйте відновити версію пізніше.",
     ),
     (
         ParagraphLockedError,
@@ -753,6 +767,43 @@ def read_document_version(
         paragraphs=[
             version_paragraph_response(item) for item in version.paragraphs
         ],
+    )
+
+
+@router.post(
+    "/documents/{document_id}/versions/{version_id}/restore",
+    response_model=DocumentVersionRestoreResponse,
+    summary="Відновити версію документа",
+    description=(
+        "Замінює вміст активного документа вибраним знімком. Доступно "
+        "користувачам із правом EDIT; відновлення атомарне й відхиляється, "
+        "якщо документ має активні блокування абзаців."
+    ),
+    response_description="Ідентифікатори джерельної та створеної версії.",
+    responses={
+        status.HTTP_200_OK: {"description": "Версію документа відновлено."},
+        status.HTTP_409_CONFLICT: {
+            "model": ApiError,
+            "description": (
+                "Відновлення відхилено, бо документ зараз редагується."
+            ),
+        },
+        **RESOURCE_ERROR_RESPONSES,
+    },
+)
+def restore_document_version(
+    service: Documents,
+    document_id: Annotated[int, DOCUMENT_PATH_ID],
+    version_id: Annotated[
+        int, Path(gt=0, description="Додатний ідентифікатор версії.")
+    ],
+    user: CurrentUser,
+) -> DocumentVersionRestoreResponse:
+    restored = service.restore_version(user.id, document_id, version_id)
+    return DocumentVersionRestoreResponse(
+        restored_from_version_id=version_id,
+        new_version_id=restored.id,
+        created_at=restored.created_at,
     )
 
 

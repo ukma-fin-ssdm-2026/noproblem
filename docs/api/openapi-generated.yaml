@@ -552,6 +552,84 @@ paths:
                 detail: Документ не знайдено.
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /api/v1/documents/{document_id}/versions/{version_id}/restore:
+    post:
+      tags:
+      - documents
+      summary: Відновити версію документа
+      description: Замінює вміст активного документа вибраним знімком. Доступно користувачам
+        із правом EDIT; відновлення атомарне й відхиляється, якщо документ має активні
+        блокування абзаців.
+      operationId: restore_document_version_api_v1_documents__document_id__versions__version_id__restore_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: document_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          exclusiveMinimum: 0
+          description: Додатний ідентифікатор документа.
+          examples:
+          - 1
+          title: Document Id
+        description: Додатний ідентифікатор документа.
+      - name: version_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          exclusiveMinimum: 0
+          description: Додатний ідентифікатор версії.
+          title: Version Id
+        description: Додатний ідентифікатор версії.
+      responses:
+        '200':
+          description: Версію документа відновлено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentVersionRestoreResponse'
+        '409':
+          description: Відновлення відхилено, бо документ зараз редагується.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '401':
+          description: 'Не автентифіковано: відсутній або недійсний токен.'
+          content:
+            application/json:
+              example:
+                detail: Потрібна автентифікація.
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: Недостатньо прав для виконання цієї дії.
+          content:
+            application/json:
+              example:
+                detail: Недостатньо прав для цієї дії.
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Вхідні дані не пройшли валідацію.
+          content:
+            application/json:
+              example:
+                detail: Некоректні вхідні дані.
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: Документ або абзац не знайдено, або ресурс не перебуває в очікуваному
+            стані.
+          content:
+            application/json:
+              example:
+                detail: Документ не знайдено.
+              schema:
+                $ref: '#/components/schemas/ApiError'
   /api/v1/documents/{document_id}/restore:
     post:
       tags:
@@ -2693,6 +2771,25 @@ components:
       - paragraphs
       title: DocumentVersionResponse
       description: Повний знімок для попереднього перегляду.
+    DocumentVersionRestoreResponse:
+      properties:
+        restored_from_version_id:
+          type: integer
+          title: Restored From Version Id
+        new_version_id:
+          type: integer
+          title: New Version Id
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+      type: object
+      required:
+      - restored_from_version_id
+      - new_version_id
+      - created_at
+      title: DocumentVersionRestoreResponse
+      description: Результат відновлення знімка.
     DocumentVersionSummaryResponse:
       properties:
         id:

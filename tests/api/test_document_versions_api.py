@@ -1,5 +1,7 @@
 """HTTP-контракти історії версій документа."""
 
+from uuid import UUID
+
 from fastapi.testclient import TestClient
 
 from tests.api.helpers import API, create_document, paragraphs_url, sign_up
@@ -134,3 +136,86 @@ def test_version_routes_validate_pagination_and_version_id(
         == 422
     )
     assert client.get(f"{versions_url}/0", headers=owner).status_code == 422
+
+
+def test_restore_requires_edit_access_and_no_active_locks(
+    client: TestClient, env: IamTestEnv
+) -> None:
+    owner = sign_up(client, "version-restore-owner@example.com", "Олена")
+    editor = sign_up(client, "version-restore-editor@example.com", "Андрій")
+    guest = sign_up(client, "version-restore-guest@example.com", "Марія")
+    document_id = create_document(client, owner, "Відновлення")
+    paragraphs_url_for_doc = paragraphs_url(document_id)
+    paragraph = client.post(
+        paragraphs_url_for_doc,
+        json={"content": "Початковий", "format_type": "h1"},
+        headers=owner,
+    ).json()
+    versions_url = f"{API}/documents/{document_id}/versions"
+    initial_version = client.get(versions_url, headers=owner).json()[
+        "versions"
+    ][0]
+
+    env.clock.advance(minutes=5)
+    updated = client.patch(
+        f"{paragraphs_url_for_doc}/{paragraph['id']}",
+        json={"content": "Поточний", "format_type": "bullet"},
+        headers=owner,
+    )
+    assert updated.status_code == 200
+    for email, role in (
+        ("version-restore-editor@example.com", "editor"),
+        ("version-restore-guest@example.com", "guest"),
+    ):
+        response = client.put(
+            f"{API}/documents/{document_id}/access",
+            json={"email": email, "role": role},
+            headers=owner,
+        )
+        assert response.status_code == 200
+
+    restore_url = f"{versions_url}/{initial_version['id']}/restore"
+    editor_id = UUID(client.get(f"{API}/auth/me", headers=editor).json()["id"])
+    lock_manager = client.app.state.lock_manager
+    assert lock_manager.acquire(document_id, paragraph["id"], editor_id)
+    blocked = client.post(restore_url, headers=owner)
+    assert blocked.status_code == 409
+    current = client.get(paragraphs_url_for_doc, headers=owner).json()[
+        "paragraphs"
+    ]
+    assert current[0]["content"] == "Поточний"
+    assert lock_manager.release(document_id, paragraph["id"], editor_id)
+
+    assert client.post(restore_url, headers=guest).status_code == 403
+    restored = client.post(restore_url, headers=editor)
+    assert restored.status_code == 200
+    assert restored.json()["restored_from_version_id"] == initial_version["id"]
+    assert restored.json()["new_version_id"] != initial_version["id"]
+    paragraphs = client.get(paragraphs_url_for_doc, headers=owner).json()[
+        "paragraphs"
+    ]
+    assert [(item["content"], item["format_type"]) for item in paragraphs] == [
+        ("Початковий", "h1")
+    ]
+
+    other_document = create_document(
+        client, owner, "Інший", key="restore-other"
+    )
+    other_paragraph = client.post(
+        paragraphs_url(other_document),
+        json={"content": "Інший знімок"},
+        headers=owner,
+    )
+    assert other_paragraph.status_code == 201
+    other_version_id = client.get(
+        f"{API}/documents/{other_document}/versions", headers=owner
+    ).json()["versions"][0]["id"]
+    assert (
+        client.post(
+            f"{versions_url}/{other_version_id}/restore", headers=owner
+        ).status_code
+        == 404
+    )
+
+    client.delete(f"{API}/documents/{document_id}", headers=owner)
+    assert client.post(restore_url, headers=owner).status_code == 404

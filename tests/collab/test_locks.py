@@ -71,3 +71,23 @@ def test_concurrent_acquire_has_exactly_one_winner() -> None:
 
     assert sum(results) == 1
     assert manager.holder(7, 9) in users
+
+
+def test_restore_reservation_rejects_locks_and_in_flight_changes() -> None:
+    manager = LockManager()
+    user = uuid4()
+
+    assert manager.begin_change(1)
+    assert not manager.begin_restore(1)
+    manager.end_change(1)
+
+    assert manager.acquire(1, 2, user)
+    assert not manager.begin_restore(1)
+    assert manager.release(1, 2, user)
+
+    assert manager.begin_restore(1)
+    assert not manager.acquire(1, 2, user)
+    assert not manager.begin_change(1)
+    assert not manager.begin_restore(1)
+    manager.end_restore(1)
+    assert manager.acquire(1, 2, user)

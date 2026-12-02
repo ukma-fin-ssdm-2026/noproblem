@@ -51,6 +51,10 @@ class DocumentVersionNotFoundError(DocumentsError):
         self.version_id = version_id
 
 
+class DocumentLockedError(DocumentsError):
+    """Відновлення неможливе, поки документ редагують."""
+
+
 class ParagraphLockedError(DocumentsError):
     """Абзац заблокований іншим користувачем."""
 
