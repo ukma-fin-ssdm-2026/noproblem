@@ -863,7 +863,8 @@
   align-items: start;
 }
 
-.document-paragraph--h1 .document-paragraph__textarea {
+.document-paragraph--h1 .document-paragraph__textarea,
+.document-paragraph--h1 .document-paragraph__formatted-text {
   min-height: auto;
   font-size: var(--font-size-page);
   font-weight: var(--font-weight-bold);
@@ -894,7 +895,7 @@
 }
 
 .document-paragraph--quote {
-  margin-left: var(--space-5);
+  margin-left: max(20px, 1.25rem);
   padding-left: var(--space-4);
   border-left: var(--border-width) solid var(--color-action-primary);
   border-radius: var(--radius-control) 0 0 var(--radius-control);
@@ -911,6 +912,8 @@
 }
 
 .document-paragraph__textarea {
+  position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
   min-height: var(--document-paragraph-min-height);
@@ -919,7 +922,9 @@
   border-radius: var(--radius-control);
   outline: 0;
   background: transparent;
-  color: var(--color-text-primary);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: transparent;
   font-family: var(--font-family-body);
   font-size: var(--font-size-editor);
   line-height: var(--line-height-editor);
@@ -927,8 +932,47 @@
   overflow-wrap: anywhere;
 }
 
+.document-paragraph__formatted-text {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  overflow: hidden;
+  padding: var(--space-1);
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-control);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-body);
+  font-size: var(--font-size-editor);
+  line-height: var(--line-height-editor);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.document-paragraph__formatted-content {
+  display: block;
+  min-height: 100%;
+  transform-origin: top left;
+}
+
+.document-paragraph__selection {
+  background: var(--color-accent-pressed);
+  color: var(--color-text-primary);
+}
+
+.document-paragraph__caret {
+  position: absolute;
+  z-index: 1;
+  width: 0;
+  border-left: 1px solid var(--color-text-primary);
+  pointer-events: none;
+}
+
 .document-paragraph__cursors {
   position: absolute;
+  z-index: 3;
   inset: 0;
   overflow: visible;
   pointer-events: none;
@@ -953,7 +997,8 @@
 
 .document-paragraph__textarea:disabled,
 .document-paragraph__textarea:read-only {
-  color: var(--color-text-primary);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
   cursor: default;
 }
 

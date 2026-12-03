@@ -23,7 +23,13 @@ from fastapi import (
     status,
 )
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    model_validator,
+)
 
 from src.api import metrics
 from src.api.common import (
@@ -39,6 +45,7 @@ from src.documents.errors import (
     DocumentVersionNotFoundError,
     DocumentsError,
     IdempotencyConflictError,
+    InlineFormatsRequiredError,
     InsertPositionError,
     MovePositionError,
     ParagraphLockedError,
@@ -51,6 +58,13 @@ from src.documents.models import (
     ParagraphFormat,
     VersionParagraph,
 )
+from src.documents.inline_formats import (
+    InlineFormatMark,
+    InlineFormatRange,
+    normalize_inline_formats,
+    serialize_inline_formats,
+)
+from src.documents.models import Document, Paragraph, ParagraphFormat
 from src.documents.service import DocumentService
 from src.iam import AccessService, AuthService, Role, UserView
 
@@ -135,6 +149,31 @@ class DocumentDetailResponse(DocumentResponse):
 MAX_PARAGRAPH_LENGTH = 10_000
 
 
+class InlineFormatRangePayload(BaseModel):
+    """A plain-text formatting range; offsets count Unicode code points."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    start: StrictInt = Field(ge=0, description="Початок діапазону включено.")
+    end: StrictInt = Field(gt=0, description="Кінець діапазону не включено.")
+    mark: Literal["bold", "italic"] = Field(
+        description="Дозволений стиль фрагмента."
+    )
+
+
+def _domain_inline_formats(
+    payloads: list[InlineFormatRangePayload],
+) -> tuple[InlineFormatRange, ...]:
+    return tuple(
+        InlineFormatRange(
+            start=item.start,
+            end=item.end,
+            mark=InlineFormatMark(item.mark),
+        )
+        for item in payloads
+    )
+
+
 class ParagraphCreate(BaseModel):
     """Поля для додавання абзацу в кінець документа або у вказану позицію."""
 
@@ -160,6 +199,19 @@ class ParagraphCreate(BaseModel):
         default="normal",
         description="Тип абзацу для блокового форматування.",
     )
+    inline_formats: list[InlineFormatRangePayload] = Field(
+        default_factory=list,
+        description=(
+            "Діапазони жирного й курсиву; content лишається plain text."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_inline_formats(self) -> "ParagraphCreate":
+        normalize_inline_formats(
+            self.content, list(_domain_inline_formats(self.inline_formats))
+        )
+        return self
 
 
 class ParagraphUpdate(BaseModel):
@@ -188,9 +240,33 @@ class ParagraphUpdate(BaseModel):
     ) = Field(
         default=None,
         description=(
-            "Новий тип абзацу; null або пропуск залишає тип без змін."
+            "Новий тип абзацу; якщо поле пропущене, тип залишається без змін."
         ),
     )
+    inline_formats: list[InlineFormatRangePayload] | None = Field(
+        default=None,
+        description=(
+            "Нові діапазони форматування. Якщо поле пропущене, вони "
+            "лишаються без змін."
+        ),
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_null_format_type(cls, values: object) -> object:
+        if (
+            isinstance(values, dict)
+            and "format_type" in values
+            and values["format_type"] is None
+        ):
+            raise ValueError("format_type не може бути null.")
+        if (
+            isinstance(values, dict)
+            and "inline_formats" in values
+            and values["inline_formats"] is None
+        ):
+            raise ValueError("inline_formats не може бути null.")
+        return values
 
     @model_validator(mode="after")
     def require_an_update(self) -> "ParagraphUpdate":
@@ -198,9 +274,10 @@ class ParagraphUpdate(BaseModel):
             self.content is None
             and self.position is None
             and self.format_type is None
+            and self.inline_formats is None
         ):
             raise ValueError(
-                "Потрібно вказати новий вміст, тип або позицію абзацу."
+                "Потрібно вказати новий вміст, тип, позицію або форматування."
             )
         return self
 
@@ -223,6 +300,12 @@ class ParagraphResponse(BaseModel):
     format_type: Literal["normal", "h1", "bullet", "ordered", "quote"] = Field(
         default="normal",
         description="Тип абзацу для блокового форматування.",
+    )
+    inline_formats: list[InlineFormatRangePayload] = Field(
+        default_factory=list,
+        description=(
+            "Діапазони жирного й курсиву; content лишається plain text."
+        ),
     )
 
 
@@ -411,6 +494,7 @@ def paragraph_response(paragraph: Paragraph) -> ParagraphResponse:
         position=paragraph.position,
         content=paragraph.content,
         format_type=paragraph.format_type.value,
+        inline_formats=serialize_inline_formats(paragraph.inline_formats),
     )
 
 
@@ -480,6 +564,12 @@ DOCUMENT_ERROR_RESPONSES: tuple[tuple[type[DocumentsError], int, str], ...] = (
         ParagraphLockedError,
         status.HTTP_409_CONFLICT,
         "Абзац зараз редагує інший користувач. Спробуйте пізніше.",
+    ),
+    (
+        InlineFormatsRequiredError,
+        status.HTTP_409_CONFLICT,
+        "Оновіть редактор і перечитайте абзац перед зміною "
+        "форматованого тексту.",
     ),
     (
         IdempotencyConflictError,
@@ -958,6 +1048,7 @@ def create_paragraph(
         payload.content,
         payload.position,
         ParagraphFormat(payload.format_type),
+        _domain_inline_formats(payload.inline_formats),
     )
     return paragraph_response(paragraph)
 
@@ -1025,6 +1116,11 @@ def update_paragraph(
             None
             if payload.format_type is None
             else ParagraphFormat(payload.format_type)
+        ),
+        (
+            None
+            if payload.inline_formats is None
+            else _domain_inline_formats(payload.inline_formats)
         ),
     )
     return paragraph_response(paragraph)

@@ -25,6 +25,7 @@ from src.documents.models import (
     Paragraph,
     ParagraphFormat,
 )
+from src.documents.inline_formats import InlineFormatRange
 
 
 class DocumentRepository(Protocol):
@@ -127,6 +128,7 @@ class ParagraphRepository(Protocol):
         position: int | None,
         content: str,
         format_type: ParagraphFormat = ParagraphFormat.NORMAL,
+        inline_formats: tuple[InlineFormatRange, ...] = (),
     ) -> Paragraph:
         """Вставляє абзац і зсуває наступні; ``None`` — у кінець.
 
@@ -143,6 +145,7 @@ class ParagraphRepository(Protocol):
         content: str | None,
         position: int | None,
         format_type: ParagraphFormat | None = None,
+        inline_formats: tuple[InlineFormatRange, ...] | None = None,
     ) -> Paragraph | None:
         """Змінює текст і/або позицію абзацу; ``None`` лишає як було.
 

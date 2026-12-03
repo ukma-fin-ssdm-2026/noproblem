@@ -23,8 +23,13 @@ from src.documents.errors import (
     DocumentNotInTrashError,
     DocumentVersionNotFoundError,
     IdempotencyConflictError,
+    InlineFormatsRequiredError,
     ParagraphLockedError,
     ParagraphNotFoundError,
+)
+from src.documents.inline_formats import (
+    InlineFormatRange,
+    normalize_inline_formats,
 )
 from src.documents.models import (
     CreateOutcome,
@@ -261,6 +266,7 @@ class DocumentService:
         content: str,
         position: int | None,
         format_type: ParagraphFormat = ParagraphFormat.NORMAL,
+        inline_formats: tuple[InlineFormatRange, ...] = (),
     ) -> Paragraph:
         """Вставляє абзац; ``None`` — у кінець документа.
 
@@ -277,6 +283,20 @@ class DocumentService:
             self._snapshot_version(document_id, user_id)
             self._notify_changed(document_id, "paragraphs", user_id)
             return paragraph
+        normalized_inline_formats = normalize_inline_formats(
+            content, list(inline_formats)
+        )
+        paragraph = self._paragraphs.insert(
+            document_id,
+            position,
+            content,
+            format_type,
+            normalized_inline_formats,
+        )
+        self._touch(document_id)
+        self._snapshot_version(document_id, user_id)
+        self._notify_changed(document_id, "paragraphs", user_id)
+        return paragraph
 
     def update_paragraph(
         self,
@@ -286,6 +306,7 @@ class DocumentService:
         content: str | None,
         position: int | None,
         format_type: ParagraphFormat | None = None,
+        inline_formats: tuple[InlineFormatRange, ...] | None = None,
     ) -> Paragraph:
         """Змінює текст і/або позицію абзацу.
 
@@ -312,6 +333,40 @@ class DocumentService:
             ):
                 self._notify_changed(document_id, "paragraphs", user_id)
             return paragraph
+        current = self._paragraphs.get(document_id, paragraph_id)
+        if current is None:
+            raise ParagraphNotFoundError(document_id, paragraph_id)
+        self._ensure_paragraph_unlocked(user_id, document_id, paragraph_id)
+        new_content = current.content if content is None else content
+        if (
+            content is not None
+            and content != current.content
+            and inline_formats is None
+            and current.inline_formats
+        ):
+            raise InlineFormatsRequiredError()
+        normalized_inline_formats = (
+            None
+            if inline_formats is None
+            else normalize_inline_formats(new_content, list(inline_formats))
+        )
+        paragraph = self._paragraphs.update(
+            document_id,
+            paragraph_id,
+            content,
+            position,
+            format_type,
+            normalized_inline_formats,
+        )
+        if paragraph is None:
+            raise ParagraphNotFoundError(document_id, paragraph_id)
+        self._touch(document_id)
+        self._snapshot_version(document_id, user_id)
+        if (position is not None and position != current.position) or (
+            format_type is not None and format_type != current.format_type
+        ):
+            self._notify_changed(document_id, "paragraphs", user_id)
+        return paragraph
 
     def delete_paragraph(
         self, user_id: UUID, document_id: int, paragraph_id: int
@@ -375,6 +430,7 @@ class DocumentService:
                 position=paragraph.position,
                 content=paragraph.content,
                 format_type=paragraph.format_type,
+                inline_formats=paragraph.inline_formats,
             )
             for paragraph in self._paragraphs.list_for_document(document_id)
         )

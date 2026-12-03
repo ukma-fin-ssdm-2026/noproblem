@@ -26,6 +26,7 @@ from src.documents.errors import (
     DocumentNotFoundError,
     MovePositionError,
 )
+from src.documents.inline_formats import InlineFormatMark, InlineFormatRange
 from src.documents.models import AccessMode, Document, ParagraphFormat
 from src.documents.ports import DocumentRepository, ParagraphRepository
 from src.documents.postgres import (
@@ -264,6 +265,77 @@ def test_paragraph_format_defaults_to_normal(repos: Repositories) -> None:
     paragraph = repos.paragraphs.insert(document_id, None, "Текст")
 
     assert paragraph.format_type is ParagraphFormat.NORMAL
+
+
+def test_paragraph_partial_updates_and_moves_preserve_format(
+    repos: Repositories,
+) -> None:
+    document_id = new_document(repos, "partial-paragraph-format").id
+    first = repos.paragraphs.insert(
+        document_id, None, "Перший", ParagraphFormat.ORDERED
+    )
+    second = repos.paragraphs.insert(
+        document_id, None, "Другий", ParagraphFormat.QUOTE
+    )
+
+    edited = repos.paragraphs.update(document_id, first.id, "Оновлений", None)
+    assert edited is not None
+    assert edited.content == "Оновлений"
+    assert edited.format_type is ParagraphFormat.ORDERED
+
+    reformatted = repos.paragraphs.update(
+        document_id, first.id, None, None, ParagraphFormat.H1
+    )
+    assert reformatted is not None
+    assert reformatted.content == "Оновлений"
+    assert reformatted.format_type is ParagraphFormat.H1
+
+    moved = repos.paragraphs.update(document_id, first.id, None, 1)
+    assert moved is not None
+    assert moved.format_type is ParagraphFormat.H1
+    assert repos.paragraphs.delete(document_id, second.id) is True
+    remaining = repos.paragraphs.list_for_document(document_id)
+    assert [(item.content, item.format_type) for item in remaining] == [
+        ("Оновлений", ParagraphFormat.H1)
+    ]
+
+
+def test_both_repositories_preserve_inline_formats(
+    repos: Repositories,
+) -> None:
+    document_id = new_document(repos, "inline-format-contract").id
+    bold = (InlineFormatRange(0, 3, InlineFormatMark.BOLD),)
+    paragraph = repos.paragraphs.insert(
+        document_id,
+        None,
+        "Кіт",
+        ParagraphFormat.NORMAL,
+        bold,
+    )
+    assert paragraph.inline_formats == bold
+
+    updated = repos.paragraphs.update(
+        document_id,
+        paragraph.id,
+        "Кіт 🐈",
+        None,
+        inline_formats=(
+            InlineFormatRange(0, 3, InlineFormatMark.ITALIC),
+            InlineFormatRange(4, 5, InlineFormatMark.BOLD),
+        ),
+    )
+    assert updated is not None
+    assert updated.content == "Кіт 🐈"
+    assert updated.inline_formats == (
+        InlineFormatRange(0, 3, InlineFormatMark.ITALIC),
+        InlineFormatRange(4, 5, InlineFormatMark.BOLD),
+    )
+
+    unchanged = repos.paragraphs.update(
+        document_id, paragraph.id, "Кіт 🐈", None
+    )
+    assert unchanged is not None
+    assert unchanged.inline_formats == updated.inline_formats
 
 
 def test_update_moves_and_edits_paragraph(repos: Repositories) -> None:

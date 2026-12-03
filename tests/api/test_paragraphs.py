@@ -20,6 +20,17 @@ from tests.api.helpers import API, create_document, paragraphs_url, sign_up
 from tests.fakes import FakeClock
 
 Headers = dict[str, str]
+INVALID_FORMAT_TYPES = (
+    "",
+    " ",
+    "H1",
+    "heading",
+    " bullet ",
+    None,
+    17,
+    "<img src=x onerror=alert(1)>",
+    "<script>alert(1)</script>",
+)
 
 
 class Doc:
@@ -124,19 +135,46 @@ def test_create_schema_accepts_valid_format_type(format_type: str) -> None:
 def test_create_schema_defaults_format_type_to_normal() -> None:
     payload = ParagraphCreate(content="Текст")
     assert payload.format_type == "normal"
+    assert payload.inline_formats == []
+
+
+def test_create_schema_accepts_unicode_inline_formats() -> None:
+    payload = ParagraphCreate(
+        content="Кіт 🐈",
+        inline_formats=[{"start": 4, "end": 5, "mark": "bold"}],
+    )
+    assert payload.inline_formats[0].model_dump() == {
+        "start": 4,
+        "end": 5,
+        "mark": "bold",
+    }
+
+
+@pytest.mark.parametrize(
+    "inline_formats",
+    [
+        None,
+        [{"start": True, "end": 1, "mark": "bold"}],
+        [{"start": 0, "end": 1, "mark": "underline"}],
+        [{"start": 1, "end": 1, "mark": "bold"}],
+        [{"start": 0, "end": 2, "mark": "italic"}],
+        [{"start": 0, "end": 1, "mark": "bold", "html": "<b>"}],
+    ],
+)
+def test_create_schema_rejects_invalid_inline_formats(
+    inline_formats: object,
+) -> None:
+    with pytest.raises(ValidationError):
+        ParagraphCreate(content="x", inline_formats=inline_formats)
 
 
 @pytest.mark.parametrize(
     "format_type",
-    [
-        "",
-        "H1",
-        "heading",
-        "<img src=x onerror=alert(1)>",
-        "<script>alert(1)</script>",
-    ],
+    INVALID_FORMAT_TYPES,
 )
-def test_create_schema_rejects_invalid_format_type(format_type: str) -> None:
+def test_create_schema_rejects_invalid_format_type(
+    format_type: object,
+) -> None:
     with pytest.raises(ValidationError):
         ParagraphCreate(content="Текст", format_type=format_type)
 
@@ -149,35 +187,31 @@ def test_update_accepts_format_as_only_update() -> None:
 def test_update_defaults_format_type_to_unchanged() -> None:
     payload = ParagraphUpdate(content="Новий текст")
     assert payload.format_type is None
+    assert payload.inline_formats is None
+
+
+def test_update_rejects_null_inline_formats() -> None:
+    with pytest.raises(ValidationError):
+        ParagraphUpdate(content="Новий текст", inline_formats=None)
 
 
 @pytest.mark.parametrize(
     "format_type",
-    [
-        "",
-        "H1",
-        "heading",
-        "<img src=x onerror=alert(1)>",
-        "<script>alert(1)</script>",
-    ],
+    INVALID_FORMAT_TYPES,
 )
-def test_update_schema_rejects_invalid_format_type(format_type: str) -> None:
+def test_update_schema_rejects_invalid_format_type(
+    format_type: object,
+) -> None:
     with pytest.raises(ValidationError):
         ParagraphUpdate(format_type=format_type)
 
 
 @pytest.mark.parametrize(
     "format_type",
-    [
-        "",
-        "H1",
-        "heading",
-        "<img src=x onerror=alert(1)>",
-        "<script>alert(1)</script>",
-    ],
+    INVALID_FORMAT_TYPES,
 )
 def test_create_http_rejects_invalid_format_type(
-    doc: Doc, format_type: str
+    doc: Doc, format_type: object
 ) -> None:
     response = doc.client.post(
         doc.url,
@@ -187,6 +221,38 @@ def test_create_http_rejects_invalid_format_type(
 
     assert response.status_code == 422
     assert doc.contents() == ["A", "B", "C"]
+
+
+def test_create_http_accepts_initial_content_and_format_type(doc: Doc) -> None:
+    response = doc.client.post(
+        doc.url,
+        json={"content": "Хвіст списку", "format_type": "ordered"},
+        headers=doc.who,
+    )
+
+    assert response.status_code == 201
+    assert response.json()["content"] == "Хвіст списку"
+    assert response.json()["format_type"] == "ordered"
+    assert doc.listing()[-1]["content"] == "Хвіст списку"
+    assert doc.listing()[-1]["format_type"] == "ordered"
+
+
+def test_create_http_persists_inline_formats_as_plain_text(doc: Doc) -> None:
+    content = "<img src=x onerror=alert(1)>"
+    response = doc.client.post(
+        doc.url,
+        json={
+            "content": content,
+            "inline_formats": [{"start": 0, "end": 4, "mark": "bold"}],
+        },
+        headers=doc.who,
+    )
+
+    assert response.status_code == 201
+    assert response.json()["content"] == content
+    assert response.json()["inline_formats"] == [
+        {"start": 0, "end": 4, "mark": "bold"}
+    ]
 
 
 # -- Переміщення та редагування ------------------------------------------
@@ -225,12 +291,24 @@ def test_move_out_of_range_is_rejected(doc: Doc, new_position: int) -> None:
 
 
 def test_edit_content_keeps_position(doc: Doc) -> None:
+    format_response = doc.client.patch(
+        doc.item("B"), json={"format_type": "ordered"}, headers=doc.who
+    )
+    assert format_response.status_code == 200
+
     response = doc.client.patch(
         doc.item("B"), json={"content": "B2"}, headers=doc.who
     )
     assert response.status_code == 200
     assert response.json()["position"] == 1
+    assert response.json()["format_type"] == "ordered"
     assert doc.contents() == ["A", "B2", "C"]
+    assert (
+        next(item for item in doc.listing() if item["id"] == doc.ids["B"])[
+            "format_type"
+        ]
+        == "ordered"
+    )
 
 
 @pytest.mark.parametrize(
@@ -245,10 +323,12 @@ def test_edit_format_type(doc: Doc, format_type: str) -> None:
     )
 
     assert response.status_code == 200
+    assert response.json()["content"] == "B"
     assert response.json()["format_type"] == format_type
     paragraph = next(
         item for item in doc.listing() if item["id"] == doc.ids["B"]
     )
+    assert paragraph["content"] == "B"
     assert paragraph["format_type"] == format_type
 
 
@@ -264,11 +344,71 @@ def test_edit_content_and_format_type_together(doc: Doc) -> None:
     assert response.json()["format_type"] == "quote"
 
 
+def test_inline_format_only_patch_preserves_content_and_block_type(
+    doc: Doc,
+) -> None:
+    paragraph_url = doc.item("B")
+    styled = doc.client.patch(
+        paragraph_url,
+        json={"inline_formats": [{"start": 0, "end": 1, "mark": "italic"}]},
+        headers=doc.who,
+    )
+
+    assert styled.status_code == 200
+    assert styled.json()["content"] == "B"
+    assert styled.json()["format_type"] == "normal"
+    assert styled.json()["inline_formats"] == [
+        {"start": 0, "end": 1, "mark": "italic"}
+    ]
+
+
+def test_legacy_content_patch_cannot_stale_formatted_ranges(doc: Doc) -> None:
+    paragraph_url = doc.item("B")
+    original = doc.client.patch(
+        paragraph_url,
+        json={"inline_formats": [{"start": 0, "end": 1, "mark": "bold"}]},
+        headers=doc.who,
+    )
+    assert original.status_code == 200
+
+    rejected = doc.client.patch(
+        paragraph_url, json={"content": "Нове"}, headers=doc.who
+    )
+
+    assert rejected.status_code == 409
+    saved = doc.client.get(paragraph_url, headers=doc.who).json()
+    assert saved["content"] == "B"
+    assert saved["inline_formats"] == [{"start": 0, "end": 1, "mark": "bold"}]
+
+
+def test_content_and_inline_formats_patch_together(doc: Doc) -> None:
+    response = doc.client.patch(
+        doc.item("B"),
+        json={
+            "content": "Новий текст 🐈",
+            "inline_formats": [
+                {"start": 0, "end": 5, "mark": "bold"},
+                {"start": 12, "end": 13, "mark": "italic"},
+            ],
+        },
+        headers=doc.who,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["content"] == "Новий текст 🐈"
+    assert response.json()["inline_formats"] == [
+        {"start": 0, "end": 5, "mark": "bold"},
+        {"start": 12, "end": 13, "mark": "italic"},
+    ]
+
+
 @pytest.mark.parametrize(
     "format_type",
-    ["", "H1", "heading", "<script>", "<img src=x>"],
+    INVALID_FORMAT_TYPES,
 )
-def test_edit_rejects_invalid_format_type(doc: Doc, format_type: str) -> None:
+def test_edit_rejects_invalid_format_type(
+    doc: Doc, format_type: object
+) -> None:
     response = doc.client.patch(
         doc.item("A"),
         json={"format_type": format_type},
@@ -365,7 +505,7 @@ def test_guest_cannot_change_format_type(
     document_id = create_document(client, olena, "Гостьовий доступ")
     created = client.post(
         paragraphs_url(document_id),
-        json={"content": "Текст"},
+        json={"content": "Текст", "format_type": "h1"},
         headers=olena,
     )
     assert created.status_code == 201
@@ -376,14 +516,36 @@ def test_guest_cannot_change_format_type(
         headers=olena,
     )
     assert shared.status_code == 200
+    paragraph_url = f"{paragraphs_url(document_id)}/{created.json()['id']}"
+    visible = client.get(paragraph_url, headers=guest)
+    assert visible.status_code == 200
+    assert visible.json()["format_type"] == "h1"
 
     response = client.patch(
-        f"{paragraphs_url(document_id)}/{created.json()['id']}",
-        json={"format_type": "h1"},
+        paragraph_url,
+        json={"format_type": "quote"},
         headers=guest,
     )
 
     assert response.status_code == 403
+    assert (
+        client.get(paragraph_url, headers=olena).json()["format_type"] == "h1"
+    )
+
+
+def test_user_without_access_cannot_change_format_type(
+    client: TestClient, olena: Headers, doc: Doc
+) -> None:
+    stranger = sign_up(client, "format-stranger@example.com", "Сторонній")
+
+    response = client.patch(
+        doc.item("A"),
+        json={"format_type": "h1"},
+        headers=stranger,
+    )
+
+    assert response.status_code == 403
+    assert doc.listing()[0]["format_type"] == "normal"
 
 
 def test_foreign_lock_rejects_format_change(doc: Doc) -> None:
@@ -397,6 +559,50 @@ def test_foreign_lock_rejects_format_change(doc: Doc) -> None:
     )
 
     assert response.status_code == 409
+    assert doc.listing()[0]["format_type"] == "normal"
+
+
+def test_move_delete_and_document_restore_preserve_format_types(
+    doc: Doc,
+) -> None:
+    for text, format_type in (
+        ("A", "bullet"),
+        ("B", "ordered"),
+        ("C", "quote"),
+    ):
+        response = doc.client.patch(
+            doc.item(text),
+            json={"format_type": format_type},
+            headers=doc.who,
+        )
+        assert response.status_code == 200
+
+    moved = doc.client.patch(
+        doc.item("A"), json={"position": 2}, headers=doc.who
+    )
+    assert moved.status_code == 200
+    assert moved.json()["format_type"] == "bullet"
+    assert [item["format_type"] for item in doc.listing()] == [
+        "ordered",
+        "quote",
+        "bullet",
+    ]
+
+    document_url = f"{API}/documents/{doc.id}"
+    assert doc.client.delete(document_url, headers=doc.who).status_code == 204
+    restored = doc.client.post(f"{document_url}/restore", headers=doc.who)
+    assert restored.status_code == 200
+    assert [item["format_type"] for item in doc.listing()] == [
+        "ordered",
+        "quote",
+        "bullet",
+    ]
+
+    deleted = doc.client.delete(doc.item("B"), headers=doc.who)
+    assert deleted.status_code == 204
+    remaining = doc.listing()
+    assert [item["format_type"] for item in remaining] == ["quote", "bullet"]
+    assert [item["id"] for item in remaining] == [doc.ids["C"], doc.ids["A"]]
 
 
 # -- Видалення ------------------------------------------------------------

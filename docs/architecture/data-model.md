@@ -60,6 +60,8 @@
 * content — plain-text абзацу; чутливі дані
 * format_type — тип блокового форматування: `normal`, `h1`, `bullet`,
   `ordered` або `quote`; за замовчуванням `normal`
+* inline_formats — JSONB-масив діапазонів `bold`/`italic`, окремий від
+  `content`; межі `[start, end)` рахуються в Unicode-кодових точках
 
 **DocumentAccess**
 * id — PK
@@ -82,7 +84,8 @@
 * id — PK
 * document_id — FK → Document
 * author_id — FK → User
-* paragraphs — JSON-знімок абзаців із позиціями й текстом; чутливі дані
+* paragraphs — JSON-знімок абзаців із позиціями, текстом, блоковим типом і
+  inline-діапазонами; чутливі дані
 * created_at
 
 Знімок створюється після редагування, якщо минуло щонайменше 5 хвилин

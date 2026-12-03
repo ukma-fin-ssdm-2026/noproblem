@@ -59,6 +59,10 @@ class ParagraphLockedError(DocumentsError):
     """Абзац заблокований іншим користувачем."""
 
 
+class InlineFormatsRequiredError(DocumentsError):
+    """Старий клієнт намагається змінити форматований текст без діапазонів."""
+
+
 class IdempotencyConflictError(DocumentsError):
     """Ключ ідемпотентності повторено з іншою назвою (FR-013)."""
 

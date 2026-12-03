@@ -27,6 +27,11 @@ from src.documents.errors import (
     InsertPositionError,
     MovePositionError,
 )
+from src.documents.inline_formats import (
+    InlineFormatRange,
+    normalize_inline_formats,
+    serialize_inline_formats,
+)
 from src.documents.models import (
     AccessMode,
     CreateOutcome,
@@ -204,7 +209,8 @@ class PostgresParagraphRepository:
     def list_for_document(self, document_id: int) -> list[Paragraph]:
         with self._pool.connection() as conn:
             rows = conn.execute(
-                "SELECT id, document_id, position, content, format_type "
+                "SELECT id, document_id, position, content, format_type, "
+                "inline_formats "
                 "FROM paragraphs "
                 "WHERE document_id = %s ORDER BY position",
                 (document_id,),
@@ -214,7 +220,8 @@ class PostgresParagraphRepository:
     def get(self, document_id: int, paragraph_id: int) -> Paragraph | None:
         with self._pool.connection() as conn:
             row = conn.execute(
-                "SELECT id, document_id, position, content, format_type "
+                "SELECT id, document_id, position, content, format_type, "
+                "inline_formats "
                 "FROM paragraphs "
                 "WHERE id = %s AND document_id = %s",
                 (paragraph_id, document_id),
@@ -227,6 +234,7 @@ class PostgresParagraphRepository:
         position: int | None,
         content: str,
         format_type: ParagraphFormat = ParagraphFormat.NORMAL,
+        inline_formats: tuple[InlineFormatRange, ...] = (),
     ) -> Paragraph:
         with self._pool.connection() as conn, conn.transaction():
             count = _lock_and_count(conn, document_id)
@@ -240,10 +248,18 @@ class PostgresParagraphRepository:
             )
             row = conn.execute(
                 "INSERT INTO paragraphs "
-                "(document_id, position, content, format_type) "
-                "VALUES (%s, %s, %s, %s) "
-                "RETURNING id, document_id, position, content, format_type",
-                (document_id, target, content, format_type.value),
+                "(document_id, position, content, format_type, "
+                "inline_formats) "
+                "VALUES (%s, %s, %s, %s, %s) "
+                "RETURNING id, document_id, position, content, "
+                "format_type, inline_formats",
+                (
+                    document_id,
+                    target,
+                    content,
+                    format_type.value,
+                    Jsonb(serialize_inline_formats(inline_formats)),
+                ),
             ).fetchone()
             return _to_paragraph(row)
 
@@ -254,6 +270,7 @@ class PostgresParagraphRepository:
         content: str | None,
         position: int | None,
         format_type: ParagraphFormat | None = None,
+        inline_formats: tuple[InlineFormatRange, ...] | None = None,
     ) -> Paragraph | None:
         with self._pool.connection() as conn, conn.transaction():
             count = _lock_and_count(conn, document_id)
@@ -286,13 +303,20 @@ class PostgresParagraphRepository:
                 "UPDATE paragraphs "
                 "SET position = %s, "
                 "content = COALESCE(%s, content), "
-                "format_type = COALESCE(%s, format_type) "
+                "format_type = COALESCE(%s, format_type), "
+                "inline_formats = COALESCE(%s::jsonb, inline_formats) "
                 "WHERE id = %s "
-                "RETURNING id, document_id, position, content, format_type",
+                "RETURNING id, document_id, position, content, "
+                "format_type, inline_formats",
                 (
                     target,
                     content,
                     None if format_type is None else format_type.value,
+                    (
+                        None
+                        if inline_formats is None
+                        else Jsonb(serialize_inline_formats(inline_formats))
+                    ),
                     paragraph_id,
                 ),
             ).fetchone()
@@ -421,6 +445,9 @@ class PostgresVersionRepository:
                 "position": paragraph.position,
                 "content": paragraph.content,
                 "format_type": paragraph.format_type.value,
+                "inline_formats": serialize_inline_formats(
+                    paragraph.inline_formats
+                ),
             }
             for paragraph in version.paragraphs
         ]
@@ -526,6 +553,9 @@ def _to_paragraph(row: dict[str, Any]) -> Paragraph:
         position=row["position"],
         content=row["content"],
         format_type=ParagraphFormat(row["format_type"]),
+        inline_formats=normalize_inline_formats(
+            row["content"], row.get("inline_formats", [])
+        ),
     )
 
 
@@ -541,6 +571,10 @@ def _to_document_version(row: dict[str, Any]) -> DocumentVersion:
                 content=paragraph["content"],
                 format_type=ParagraphFormat(
                     paragraph.get("format_type", "normal")
+                ),
+                inline_formats=normalize_inline_formats(
+                    paragraph["content"],
+                    paragraph.get("inline_formats", []),
                 ),
             )
             for paragraph in row["paragraphs"]

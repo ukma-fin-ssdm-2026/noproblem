@@ -18,6 +18,31 @@ import {
 } from "../api/documents.js";
 import { ApiError } from "../api/client.js";
 import { DocumentSaveQueue } from "../core/document-save-queue.js";
+import {
+  codePointToUtf16Offset,
+  getInlineFormatToolbarState,
+  getInlineRuns,
+  normalizeInlineFormats,
+  splitInlineFormats,
+  toggleInlineFormat,
+  transformInlineFormats,
+  utf16ToCodePointOffset,
+} from "../core/inline-formats.mjs";
+import {
+  MAX_PARAGRAPH_LENGTH,
+  PARAGRAPH_FORMAT_CLASS_NAMES,
+  getActiveParagraph,
+  getEnterAction,
+  getFormatToolbarState,
+  getOrderedParagraphNumber,
+  isParagraphFormat,
+  normalizeParagraphFormat,
+  paragraphFormatClassName,
+  paragraphFormatLabel,
+  rollbackRejectedParagraphFormat,
+  shouldPreserveParagraphContent,
+  toggleParagraphFormat,
+} from "../core/paragraph-format.mjs";
 import { ParagraphLocks } from "../core/paragraph-locks.js";
 import { CollabCursors } from "../core/collab-cursors.js";
 import { setProfile, setupLogout, showToast } from "../core/app-shell.js";
@@ -27,7 +52,6 @@ import { clearSession } from "../core/session.js";
 import { buildLoginUrl } from "../core/return-url.js";
 
 const MAX_TITLE_LENGTH = 100;
-const MAX_PARAGRAPH_LENGTH = 10_000;
 const documentId = parseDocumentId();
 
 const elements = {
@@ -126,9 +150,15 @@ let accessRequestsLoadFailed = false;
 let accessRequestActionId = null;
 let noAccessStatus = "requestable";
 let canEdit = false;
+let activeParagraphId = null;
+let inlineSelection = null;
+let inlinePointerSelection = null;
 let selectedParagraph = null;
 let retryLoad = loadDocument;
 let collabClient = null;
+const pendingParagraphSplits = new Set();
+const pendingParagraphFormatSaves = new Set();
+const paragraphFormatRequestVersions = new Map();
 const collabPresence = new Map();
 const saveQueue = new DocumentSaveQueue({
   onState: (state, error) => {
@@ -143,6 +173,7 @@ const paragraphLocks = new ParagraphLocks({
   getCanEdit: () => canEdit,
   getClient: () => collabClient,
   getPresenceName: (userId) => collabPresence.get(userId)?.name,
+  getIsBusy: (paragraphId) => pendingParagraphSplits.has(paragraphId),
 });
 const collabCursors = new CollabCursors({
   root: elements.paragraphList,
@@ -154,12 +185,11 @@ const paragraphEditTimers = new Map();
 const paragraphEditLastSentAt = new Map();
 const composingParagraphIds = new Set();
 const LIVE_EDIT_INTERVAL_MS = 200;
-const FORMAT_TYPES = new Set(["normal", "h1", "bullet", "ordered", "quote"]);
 
 const DOCUMENT_REFRESH_INTERVAL_MS = 300;
 const pendingDocumentChanges = new Set();
 let documentRefreshTimer = null;
-let formatRefreshTimer = null;
+let paragraphReloadQueue = Promise.resolve();
 let documentRefreshInFlight = false;
 let lastDocumentRefreshAt = 0;
 let lastDocumentChangeAt = 0;
@@ -185,20 +215,30 @@ elements.documentTitle.addEventListener("blur", () => {
   void saveQueue.flush("title");
 });
 elements.paragraphList.addEventListener("input", onParagraphInput);
+elements.paragraphList.addEventListener("scroll", onParagraphScroll, true);
+elements.paragraphList.addEventListener("pointerdown", onInlineOverlayPointerDown);
+elements.paragraphList.addEventListener("pointermove", onInlineOverlayPointerMove);
+elements.paragraphList.addEventListener("pointerup", onInlineOverlayPointerEnd);
+elements.paragraphList.addEventListener("pointercancel", onInlineOverlayPointerEnd);
+elements.paragraphList.addEventListener("select", updateInlineToolbarFromSelection);
+elements.paragraphList.addEventListener("keyup", updateInlineToolbarFromSelection);
+elements.paragraphList.addEventListener("mouseup", updateInlineToolbarFromSelection);
 elements.paragraphList.addEventListener("focusin", (event) => {
   paragraphLocks.focusIn(event);
   updateFormatToolbarFromFocusedParagraph(event);
+  updateInlineToolbarFromSelection(event);
 });
 elements.paragraphList.addEventListener("focusout", onParagraphFocusOut);
 elements.paragraphList.addEventListener("compositionstart", onParagraphCompositionStart);
 elements.paragraphList.addEventListener("compositionend", onParagraphCompositionEnd);
 elements.paragraphList.addEventListener("keydown", onParagraphKeyDown);
 elements.formatToolbar?.addEventListener("mousedown", (event) => {
-  if (event.target.closest("button[data-format]")) {
+  if (event.target.closest("button[data-format], button[data-inline-format]")) {
     event.preventDefault();
   }
 });
 elements.formatToolbar?.addEventListener("click", onFormatToolbarClick);
+document.addEventListener("selectionchange", updateInlineToolbarState);
 elements.paragraphList.addEventListener("click", onParagraphAction);
 elements.addParagraph.addEventListener("click", addParagraph);
 elements.loadRetry.addEventListener("click", () => retryLoad());
@@ -575,6 +615,7 @@ function startCollabClient() {
     }
     renderCollabPresence();
     paragraphLocks.welcome(collabClient.locks);
+    updateFormatToolbarState();
   });
 
   collabClient.on("presence", (presence) => {
@@ -598,16 +639,20 @@ function startCollabClient() {
   collabClient.on("state", (state) => {
     paragraphLocks.setOnline(state === "online");
     renderCollabState(state);
+    updateFormatToolbarState();
   });
 
   collabClient.on("lock.changed", (message) => {
     paragraphLocks.lockChanged(message);
+    updateFormatToolbarState();
   });
   collabClient.on("lock.granted", (message) => {
     paragraphLocks.lockGranted(message);
+    updateFormatToolbarState();
   });
   collabClient.on("lock.denied", (message) => {
     paragraphLocks.lockDenied(message);
+    updateFormatToolbarState();
   });
   collabClient.on("cursor", (message) => {
     collabCursors.cursor(message);
@@ -630,32 +675,50 @@ function startCollabClient() {
     if (!paragraph) {
       return;
     }
+    if (!Array.isArray(message.inline_formats)) {
+      if (
+        (paragraph.inline_formats ?? []).length > 0 &&
+        message.content !== paragraph.content
+      ) {
+        showToast(
+          "Абзац змінено клієнтом зі застарілим форматом. Оновіть сторінку.",
+          true,
+        );
+        return;
+      }
+    }
+    const inlineFormats = normalizeInlineFormats(
+      message.content,
+      message.inline_formats ?? paragraph.inline_formats ?? [],
+    );
     const textarea = elements.paragraphList.querySelector(
       `textarea[data-paragraph-id="${message.paragraph_id}"]`,
     );
     collabCursors.paragraphUpdated(message.paragraph_id);
     if (
-      textarea === document.activeElement &&
-      paragraphLocks.isLocallyGranted(message.paragraph_id)
+      shouldPreserveParagraphContent({
+        isFocused: textarea === document.activeElement,
+        hasLocalLock: paragraphLocks.isLocallyGranted(message.paragraph_id),
+        hasPendingSave: saveQueue.entries.has(
+          paragraphKey(message.paragraph_id),
+        ),
+      })
     ) {
       return;
     }
     paragraph.content = message.content;
+    paragraph.inline_formats = inlineFormats;
     if (textarea) {
       textarea.value = message.content;
+      renderInlineText(
+        textarea.parentElement.querySelector(
+          ".document-paragraph__formatted-text",
+        ),
+        message.content,
+        inlineFormats,
+      );
     }
-  });
-  collabClient.on("document.changed", (message) => {
-    if (message?.kind !== "paragraphs") {
-      return;
-    }
-    if (formatRefreshTimer !== null) {
-      window.clearTimeout(formatRefreshTimer);
-    }
-    formatRefreshTimer = window.setTimeout(() => {
-      formatRefreshTimer = null;
-      void refreshParagraphChanges();
-    }, DOCUMENT_REFRESH_INTERVAL_MS);
+    updateInlineToolbarState();
   });
   collabClient.on("error", (message) => {
     console.warn("Помилка протоколу Collab.", message?.code, message?.message);
@@ -788,6 +851,7 @@ function renderParagraphList(paragraphs, preserveExisting) {
     focusState.textarea.scrollLeft = focusState.scrollLeft;
   }
   paragraphLocks.applyAll();
+  updateFormatToolbarState();
   collabCursors.renderAll();
   elements.paragraphsEmpty.hidden = paragraphs.length !== 0;
   const emptyDescription = elements.paragraphsEmpty.querySelector(".empty-state__description");
@@ -795,6 +859,334 @@ function renderParagraphList(paragraphs, preserveExisting) {
     ? "Додайте перший абзац, щоб почати записувати думки."
     : "У цього документа поки немає абзаців.";
   elements.addParagraph.disabled = !canEdit;
+}
+
+function renderInlineText(container, content, inlineFormats) {
+  const formattedContent = container.querySelector(
+    ".document-paragraph__formatted-content",
+  );
+  const textarea = container.parentElement?.querySelector(
+    "textarea[data-paragraph-id]",
+  );
+  const selectionStart =
+    textarea === document.activeElement ? textarea.selectionStart : null;
+  const selectionEnd =
+    textarea === document.activeElement ? textarea.selectionEnd : null;
+  const selectedStart =
+    selectionStart !== null
+      ? utf16ToCodePointOffset(content, selectionStart)
+      : -1;
+  const selectedEnd =
+    selectionEnd !== null
+      ? utf16ToCodePointOffset(content, selectionEnd)
+      : -1;
+  const fragment = document.createDocumentFragment();
+  let position = 0;
+  for (const run of getInlineRuns(content, inlineFormats)) {
+    const characters = Array.from(run.text);
+    for (let index = 0; index < characters.length; ) {
+      const selected =
+        position >= selectedStart && position < selectedEnd;
+      let end = index + 1;
+      while (
+        end < characters.length &&
+        selected ===
+          (position + end - index >= selectedStart &&
+            position + end - index < selectedEnd)
+      ) {
+        end += 1;
+      }
+      let node = document.createTextNode(characters.slice(index, end).join(""));
+      if (run.italic) {
+        const emphasis = document.createElement("em");
+        emphasis.append(node);
+        node = emphasis;
+      }
+      if (run.bold) {
+        const strong = document.createElement("strong");
+        strong.append(node);
+        node = strong;
+      }
+      if (selected) {
+        const highlight = document.createElement("span");
+        highlight.className = "document-paragraph__selection";
+        highlight.append(node);
+        node = highlight;
+      }
+      fragment.append(node);
+      position += end - index;
+      index = end;
+    }
+  }
+  formattedContent.replaceChildren(fragment);
+  syncParagraphOverlayScroll(textarea);
+}
+
+function renderInlineCaret(formattedText, formattedContent, textarea) {
+  formattedText.querySelector(".document-paragraph__caret")?.remove();
+  if (
+    textarea !== document.activeElement ||
+    textarea.selectionStart !== textarea.selectionEnd
+  ) {
+    return;
+  }
+
+  const caret = document.createElement("span");
+  caret.className = "document-paragraph__caret";
+  caret.setAttribute("aria-hidden", "true");
+  formattedText.append(caret);
+
+  const targetOffset = textarea.selectionStart;
+  const walker = document.createTreeWalker(
+    formattedContent,
+    NodeFilter.SHOW_TEXT,
+  );
+  let node = walker.nextNode();
+  let consumed = 0;
+  let targetNode = formattedContent;
+  let targetNodeOffset = 0;
+  while (node) {
+    const length = node.textContent.length;
+    if (targetOffset <= consumed + length) {
+      targetNode = node;
+      targetNodeOffset = targetOffset - consumed;
+      break;
+    }
+    consumed += length;
+    node = walker.nextNode();
+  }
+  if (!node) {
+    targetNode = formattedContent;
+    targetNodeOffset = formattedContent.childNodes.length;
+  }
+
+  const range = document.createRange();
+  range.setStart(targetNode, targetNodeOffset);
+  range.collapse(true);
+  let caretRect = range.getBoundingClientRect();
+  let caretLeft = caretRect.left;
+  if (!caretRect.height && targetOffset > 0) {
+    const previousOffset = targetOffset - 1;
+    const previousRange = document.createRange();
+    const previousWalker = document.createTreeWalker(
+      formattedContent,
+      NodeFilter.SHOW_TEXT,
+    );
+    let previousNode = previousWalker.nextNode();
+    let previousConsumed = 0;
+    while (previousNode) {
+      const length = previousNode.textContent.length;
+      if (previousOffset < previousConsumed + length) {
+        previousRange.setStart(previousNode, previousOffset - previousConsumed);
+        previousRange.setEnd(previousNode, previousOffset - previousConsumed + 1);
+        break;
+      }
+      previousConsumed += length;
+      previousNode = previousWalker.nextNode();
+    }
+    if (previousNode) {
+      caretRect = previousRange.getBoundingClientRect();
+      caretLeft = caretRect.right;
+    }
+  }
+
+  const overlayRect = formattedText.getBoundingClientRect();
+  const styles = getComputedStyle(textarea);
+  const lineHeight =
+    Number.parseFloat(styles.lineHeight) || Number.parseFloat(styles.fontSize);
+  if (!caretRect.height) {
+    const contentRect = formattedContent.getBoundingClientRect();
+    caretRect = {
+      top: contentRect.top,
+      height: lineHeight,
+    };
+    caretLeft = targetOffset === 0 ? contentRect.left : contentRect.right;
+  }
+  caret.style.left = `${caretLeft - overlayRect.left}px`;
+  caret.style.top = `${caretRect.top - overlayRect.top}px`;
+  caret.style.height = `${caretRect.height || lineHeight}px`;
+}
+
+function syncParagraphOverlayScroll(textarea) {
+  if (!textarea) {
+    return;
+  }
+  const formattedText = textarea.parentElement.querySelector(
+    ".document-paragraph__formatted-text",
+  );
+  const formattedContent = formattedText.querySelector(
+    ".document-paragraph__formatted-content",
+  );
+  formattedContent.style.transform =
+    `translate(${-textarea.scrollLeft}px, ${-textarea.scrollTop}px)`;
+  renderInlineCaret(formattedText, formattedContent, textarea);
+}
+
+function getInlineCaretOffsetAtPoint(
+  formattedContent,
+  content,
+  clientX,
+  clientY,
+) {
+  const caretPosition = document.caretPositionFromPoint?.(clientX, clientY);
+  const legacyRange = caretPosition
+    ? null
+    : document.caretRangeFromPoint?.(clientX, clientY);
+  const node = caretPosition?.offsetNode ?? legacyRange?.startContainer;
+  const offset = caretPosition?.offset ?? legacyRange?.startOffset;
+  if (!node || !formattedContent.contains(node)) {
+    const rect = formattedContent.getBoundingClientRect();
+    return clientX < rect.left || clientY < rect.top ? 0 : content.length;
+  }
+  const range = document.createRange();
+  range.selectNodeContents(formattedContent);
+  range.setEnd(node, offset);
+  const utf16Offset = range.toString().length;
+  return codePointToUtf16Offset(
+    content,
+    utf16ToCodePointOffset(content, utf16Offset),
+  );
+}
+
+function getInlineWordSelection(content, offset) {
+  const characters = Array.from(content);
+  if (!characters.length) {
+    return { start: offset, end: offset };
+  }
+  const isWordCharacter = (character) => /[\p{L}\p{N}_]/u.test(character);
+  let wordIndex = utf16ToCodePointOffset(content, offset);
+  if (
+    wordIndex >= characters.length ||
+    !isWordCharacter(characters[wordIndex])
+  ) {
+    wordIndex = Math.max(0, wordIndex - 1);
+  }
+  if (!isWordCharacter(characters[wordIndex])) {
+    const start = codePointToUtf16Offset(content, wordIndex);
+    return { start, end: codePointToUtf16Offset(content, wordIndex + 1) };
+  }
+  let start = wordIndex;
+  let end = wordIndex + 1;
+  while (start > 0 && isWordCharacter(characters[start - 1])) {
+    start -= 1;
+  }
+  while (end < characters.length && isWordCharacter(characters[end])) {
+    end += 1;
+  }
+  return {
+    start: codePointToUtf16Offset(content, start),
+    end: codePointToUtf16Offset(content, end),
+  };
+}
+
+function onInlineOverlayPointerDown(event) {
+  const formattedText = event.target.closest?.(
+    ".document-paragraph__formatted-text",
+  );
+  if (!formattedText || !event.isPrimary || event.button !== 0) {
+    return;
+  }
+  const textarea = formattedText.parentElement.querySelector(
+    "textarea[data-paragraph-id]",
+  );
+  if (!textarea || textarea.readOnly) {
+    formattedText.style.pointerEvents = "none";
+    return;
+  }
+  const formattedContent = formattedText.querySelector(
+    ".document-paragraph__formatted-content",
+  );
+  const offset = getInlineCaretOffsetAtPoint(
+    formattedContent,
+    textarea.value,
+    event.clientX,
+    event.clientY,
+  );
+  event.preventDefault();
+  const wordSelection =
+    event.detail >= 2
+      ? getInlineWordSelection(textarea.value, offset)
+      : null;
+  const shiftAnchor =
+    event.shiftKey && textarea === document.activeElement
+      ? textarea.selectionDirection === "backward"
+        ? textarea.selectionEnd
+        : textarea.selectionStart
+      : offset;
+  const anchor = wordSelection ? offset : shiftAnchor;
+  const start = wordSelection?.start ?? Math.min(anchor, offset);
+  const end = wordSelection?.end ?? Math.max(anchor, offset);
+  textarea.focus({ preventScroll: true });
+  textarea.setSelectionRange(
+    start,
+    end,
+    offset < anchor ? "backward" : "forward",
+  );
+  if (!wordSelection) {
+    inlinePointerSelection = {
+      pointerId: event.pointerId,
+      anchor,
+      textarea,
+      formattedText,
+      formattedContent,
+    };
+    formattedText.setPointerCapture(event.pointerId);
+  }
+  updateInlineToolbarFromSelection({ target: textarea });
+}
+
+function onInlineOverlayPointerMove(event) {
+  if (
+    !inlinePointerSelection ||
+    event.pointerId !== inlinePointerSelection.pointerId
+  ) {
+    return;
+  }
+  const selection = inlinePointerSelection;
+  const focus = getInlineCaretOffsetAtPoint(
+    selection.formattedContent,
+    selection.textarea.value,
+    event.clientX,
+    event.clientY,
+  );
+  const start = Math.min(selection.anchor, focus);
+  const end = Math.max(selection.anchor, focus);
+  selection.textarea.setSelectionRange(
+    start,
+    end,
+    focus < selection.anchor ? "backward" : "forward",
+  );
+  updateInlineToolbarFromSelection({ target: selection.textarea });
+}
+
+function onInlineOverlayPointerEnd(event) {
+  if (
+    !inlinePointerSelection ||
+    event.pointerId !== inlinePointerSelection.pointerId
+  ) {
+    return;
+  }
+  const { formattedText, pointerId } = inlinePointerSelection;
+  inlinePointerSelection = null;
+  if (formattedText.hasPointerCapture(pointerId)) {
+    formattedText.releasePointerCapture(pointerId);
+  }
+}
+
+function onParagraphScroll(event) {
+  const textarea = event.target.closest?.("textarea[data-paragraph-id]");
+  if (!textarea) {
+    return;
+  }
+  syncParagraphOverlayScroll(textarea);
+  collabCursors.renderAll();
+}
+
+function sameInlineFormats(content, left, right) {
+  return (
+    JSON.stringify(normalizeInlineFormats(content, left ?? [])) ===
+    JSON.stringify(normalizeInlineFormats(content, right ?? []))
+  );
 }
 
 function createParagraphElement(paragraph, index, count, orderedNumber = null) {
@@ -816,10 +1208,21 @@ function createParagraphElement(paragraph, index, count, orderedNumber = null) {
   textarea.setAttribute("aria-describedby", "format-help");
   const editor = document.createElement("div");
   editor.className = "document-paragraph__editor";
+  const formattedText = document.createElement("div");
+  formattedText.className = "document-paragraph__formatted-text";
+  formattedText.setAttribute("aria-hidden", "true");
+  const formattedContent = document.createElement("div");
+  formattedContent.className = "document-paragraph__formatted-content";
+  formattedText.append(formattedContent);
+  renderInlineText(
+    formattedText,
+    paragraph.content,
+    paragraph.inline_formats ?? [],
+  );
   const cursors = document.createElement("div");
   cursors.className = "document-paragraph__cursors";
   cursors.setAttribute("aria-hidden", "true");
-  editor.append(textarea, cursors);
+  editor.append(textarea, formattedText, cursors);
 
   const lockStatus = document.createElement("span");
   lockStatus.className = "document-paragraph__lock-status";
@@ -871,14 +1274,24 @@ function updateParagraphElement(article, paragraph, index, count) {
   const textarea = article.querySelector("textarea[data-paragraph-id]");
   if (textarea) {
     textarea.setAttribute("aria-label", `Абзац ${index + 1}`);
-    const dirty = saveQueue.entries.has(paragraphKey(paragraph.id));
-    const protectedFromRefresh =
-      textarea === document.activeElement ||
-      paragraphLocks.isLocallyGranted(paragraph.id) ||
-      dirty;
+    const pending = saveQueue.entries.get(paragraphKey(paragraph.id));
+    const dirty = Boolean(pending);
+    const protectedFromRefresh = shouldPreserveParagraphContent({
+      isFocused: textarea === document.activeElement,
+      hasLocalLock: paragraphLocks.isLocallyGranted(paragraph.id),
+      hasPendingSave: dirty,
+    });
     if (!protectedFromRefresh && textarea.value !== paragraph.content) {
       textarea.value = paragraph.content;
     }
+    const inlineFormats = protectedFromRefresh
+      ? pending?.value?.inlineFormats ?? paragraph.inline_formats ?? []
+      : paragraph.inline_formats ?? [];
+    renderInlineText(
+      article.querySelector(".document-paragraph__formatted-text"),
+      protectedFromRefresh ? textarea.value : paragraph.content,
+      inlineFormats,
+    );
   }
   const actions = article.querySelectorAll(".document-paragraph__controls button[data-action]");
   for (const button of actions) {
@@ -954,30 +1367,33 @@ function onParagraphInput(event) {
     return;
   }
   const paragraphId = Number(textarea.dataset.paragraphId);
+  if (composingParagraphIds.has(paragraphId)) {
+    return;
+  }
   const key = paragraphKey(paragraphId);
   const paragraph = currentDocument?.paragraphs?.find(
     (item) => item.id === paragraphId,
   );
+  const pendingValue = saveQueue.entries.get(key)?.value;
+  const previousContent =
+    pendingValue?.content ?? paragraph?.content ?? textarea.value;
+  const previousFormats =
+    pendingValue?.inlineFormats ?? paragraph?.inline_formats ?? [];
+  const inlineFormats = transformInlineFormats(
+    previousContent,
+    textarea.value,
+    previousFormats,
+  );
+  if (paragraph) {
+    paragraph.inline_formats = inlineFormats;
+  }
+  updateInlineToolbarFromSelection(event);
   const value = {
     content: textarea.value,
     formatType: paragraph?.format_type ?? "normal",
+    inlineFormats,
   };
-  const save = async (payload) => {
-    try {
-      await updateParagraph(documentId, paragraphId, {
-        content: String(payload.content),
-        format_type: payload.formatType,
-      });
-      const paragraph = currentDocument.paragraphs?.find((item) => item.id === paragraphId);
-      if (paragraph) {
-        paragraph.content = String(payload.content);
-        paragraph.format_type = payload.formatType;
-      }
-    } catch (error) {
-      handleWriteError(error, paragraphId);
-      throw error;
-    }
-  };
+  const save = (payload) => saveParagraphValue(paragraphId, payload);
   if (Array.from(value.content).length > MAX_PARAGRAPH_LENGTH) {
     cancelParagraphEdit(paragraphId);
     textarea.setAttribute("aria-invalid", "true");
@@ -993,13 +1409,35 @@ function onParagraphInput(event) {
   }
   clearParagraphLengthError(textarea);
   saveQueue.set(key, value, save);
-  scheduleParagraphEdit(paragraphId, value.content);
+  scheduleParagraphEdit(paragraphId, value.content, value.inlineFormats);
+}
+
+async function saveParagraphValue(paragraphId, payload) {
+  try {
+    await updateParagraph(documentId, paragraphId, {
+      content: String(payload.content),
+      format_type: payload.formatType,
+      inline_formats: payload.inlineFormats,
+    });
+    const paragraph = currentDocument.paragraphs?.find(
+      (item) => item.id === paragraphId,
+    );
+    if (paragraph) {
+      paragraph.content = String(payload.content);
+      paragraph.format_type = payload.formatType;
+      paragraph.inline_formats = payload.inlineFormats;
+    }
+  } catch (error) {
+    handleWriteError(error, paragraphId);
+    throw error;
+  }
 }
 
 function onParagraphCompositionStart(event) {
   const textarea = event.target.closest("textarea[data-paragraph-id]");
   if (textarea) {
     composingParagraphIds.add(Number(textarea.dataset.paragraphId));
+    updateInlineToolbarState();
   }
 }
 
@@ -1014,12 +1452,30 @@ function onParagraphCompositionEnd(event) {
 
 async function onParagraphKeyDown(event) {
   const textarea = event.target.closest("textarea[data-paragraph-id]");
-  if (!textarea || event.key !== "Enter" || event.shiftKey) {
+  if (!textarea) {
     return;
   }
   const paragraphId = Number(textarea.dataset.paragraphId);
-  if (composingParagraphIds.has(paragraphId)) {
+  if (
+    !event.isComposing &&
+    !composingParagraphIds.has(paragraphId) &&
+    (event.ctrlKey || event.metaKey) &&
+    !event.altKey &&
+    ["b", "i"].includes(event.key.toLowerCase())
+  ) {
     event.preventDefault();
+    void applyInlineFormatFromToolbar(
+      paragraphId,
+      event.key.toLowerCase() === "b" ? "bold" : "italic",
+      textarea.selectionStart,
+      textarea.selectionEnd,
+    );
+    return;
+  }
+  if (event.key !== "Enter" || event.shiftKey) {
+    return;
+  }
+  if (event.isComposing || composingParagraphIds.has(paragraphId)) {
     return;
   }
 
@@ -1034,68 +1490,417 @@ async function onParagraphKeyDown(event) {
     return;
   }
 
+  const action = getEnterAction(
+    paragraph.format_type,
+    textarea.value,
+    textarea.selectionStart,
+  );
+  if (action.kind === "native") {
+    return;
+  }
   event.preventDefault();
-  if (textarea.value.trim() === "") {
+  if (action.kind === "exit-list") {
     await applyParagraphFormatFromToolbar(paragraphId, "normal");
     textarea.focus();
     return;
   }
 
-  if (!(await saveQueue.flushAll())) {
-    showToast("Спершу збережіть текст абзацу.", true);
+  if (pendingParagraphSplits.size > 0) {
     return;
   }
   if (!paragraphLocks.isLocallyGranted(paragraphId)) {
     showToast("Спочатку встановіть блокування абзацу.", true);
     return;
   }
+  const formatType = paragraph.format_type;
+  const pendingValue = saveQueue.entries.get(paragraphKey(paragraphId))?.value;
+  const originalInlineFormats =
+    pendingValue?.inlineFormats ?? paragraph.inline_formats ?? [];
 
+  let split;
   try {
+    split = splitInlineFormats(
+      textarea.value,
+      originalInlineFormats,
+      textarea.selectionStart,
+      textarea.selectionEnd,
+    );
+  } catch (error) {
+    showToast(errorMessage(error, "Не вдалося поділити абзац."), true);
+    return;
+  }
+
+  pendingParagraphSplits.add(paragraphId);
+  setStructuralActionsBusy(true);
+  paragraphLocks.applyParagraph(paragraphId);
+  let createdParagraph = null;
+  let splitCommitted = false;
+  let retainCreatedLock = false;
+  try {
+    if (!(await saveQueue.flushAll())) {
+      showToast("Спершу збережіть текст абзацу.", true);
+      return;
+    }
+    await flushParagraphEdit(paragraphId);
+    if (!paragraphLocks.isLocallyGranted(paragraphId)) {
+      showToast("Блокування абзацу втрачено. Список не поділено.", true);
+      return;
+    }
+
     const index =
       (currentDocument.paragraphs ?? []).findIndex(
         (item) => item.id === paragraphId,
       ) + 1;
-    const created = await createParagraph(
+    if (index < 1) {
+      showToast("Не вдалося знайти абзац у документі.", true);
+      return;
+    }
+    createdParagraph = await createParagraph(
       documentId,
-      "",
+      split.after,
       index,
-      paragraph.format_type,
+      formatType,
+      split.afterInlineFormats,
     );
-    await reloadParagraphs();
+
+    const newLockGranted = await waitForParagraphLock(createdParagraph.id);
+    if (!newLockGranted) {
+      const rollback = await reconcileFailedParagraphSplit(
+        paragraphId,
+        createdParagraph.id,
+        textarea.value,
+        originalInlineFormats,
+        split,
+      );
+      showToast(
+        rollback.kind === "rolled-back"
+          ? "Не вдалося заблокувати новий абзац; створення скасовано."
+          : "Не вдалося заблокувати новий абзац. Початковий текст збережено; перевірте, чи не лишився дубль.",
+        true,
+      );
+      return;
+    }
+
+    try {
+      await updateParagraph(documentId, paragraphId, {
+        content: split.before,
+        inline_formats: split.beforeInlineFormats,
+      });
+      splitCommitted = true;
+    } catch (error) {
+      const rollback = await reconcileFailedParagraphSplit(
+        paragraphId,
+        createdParagraph.id,
+        textarea.value,
+        originalInlineFormats,
+        split,
+      );
+      if (
+        rollback.kind === "committed" &&
+        !(error instanceof ApiError && error.status === 409)
+      ) {
+        splitCommitted = true;
+      } else {
+        handleWriteError(error, paragraphId);
+        showToast(
+          rollback.kind === "rolled-back"
+            ? errorMessage(error, "Не вдалося поділити абзац; зміни скасовано.")
+            : "Не вдалося підтвердити поділ. Початковий текст залишено у полі; перевірте документ перед продовженням.",
+          true,
+        );
+        return;
+      }
+    }
+
+    const savedParagraph = currentDocument.paragraphs?.find(
+      (item) => item.id === paragraphId,
+    );
+    if (savedParagraph) {
+      savedParagraph.content = split.before;
+      savedParagraph.inline_formats = split.beforeInlineFormats;
+    }
+    textarea.value = split.before;
+    renderInlineText(
+      textarea.parentElement.querySelector(
+        ".document-paragraph__formatted-text",
+      ),
+      split.before,
+      split.beforeInlineFormats,
+    );
+    scheduleParagraphEdit(
+      paragraphId,
+      split.before,
+      split.beforeInlineFormats,
+    );
+    await flushParagraphEdit(paragraphId);
+
+    try {
+      await reloadParagraphs();
+    } catch (error) {
+      showToast(
+        errorMessage(
+          error,
+          "Поділ збережено, але не вдалося оновити список абзаців.",
+        ),
+        true,
+      );
+      return;
+    }
+
     const newTextarea = elements.paragraphList.querySelector(
-      `textarea[data-paragraph-id="${created.id}"]`,
+      `textarea[data-paragraph-id="${createdParagraph.id}"]`,
     );
-    newTextarea?.focus();
+    if (!newTextarea) {
+      showToast("Поділ збережено, але новий абзац не вдалося відкрити.", true);
+      return;
+    }
+    newTextarea.focus();
+    newTextarea.setSelectionRange(0, 0);
+    retainCreatedLock = true;
   } catch (error) {
     handleWriteError(error, paragraphId);
-    showToast("Не вдалося продовжити список.", true);
+    if (createdParagraph && !splitCommitted) {
+      const rollback = await reconcileFailedParagraphSplit(
+        paragraphId,
+        createdParagraph.id,
+        textarea.value,
+        originalInlineFormats,
+        split,
+      );
+      showToast(
+        rollback.kind === "rolled-back"
+          ? errorMessage(error, "Не вдалося продовжити список; зміни скасовано.")
+          : "Не вдалося завершити поділ. Початковий текст лишився у полі; перевірте документ.",
+        true,
+      );
+    } else {
+      showToast(
+        errorMessage(error, "Не вдалося продовжити список."),
+        true,
+      );
+    }
+  } finally {
+    pendingParagraphSplits.delete(paragraphId);
+    if (createdParagraph && !retainCreatedLock) {
+      paragraphLocks.release(createdParagraph.id);
+    }
+    if (document.activeElement === textarea) {
+      paragraphLocks.applyParagraph(paragraphId);
+    }
+    setStructuralActionsBusy(false);
+    paragraphLocks.applyAll();
+  }
+}
+
+async function waitForParagraphLock(paragraphId) {
+  paragraphLocks.acquire(paragraphId);
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline) {
+    if (paragraphLocks.isLocallyGranted(paragraphId)) {
+      return true;
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 25));
+  }
+  return paragraphLocks.isLocallyGranted(paragraphId);
+}
+
+async function reconcileFailedParagraphSplit(
+  paragraphId,
+  createdParagraphId,
+  originalContent,
+  originalInlineFormats,
+  split,
+) {
+  let paragraphs;
+  try {
+    paragraphs = (await listParagraphs(documentId)).paragraphs;
+  } catch (error) {
+    return { kind: "failed", error };
+  }
+
+  const source = paragraphs.find((item) => item.id === paragraphId);
+  const tail = paragraphs.find((item) => item.id === createdParagraphId);
+  if (!source) {
+    return { kind: "unresolved" };
+  }
+  if (
+    source.content === split.before &&
+    sameInlineFormats(
+      split.before,
+      source.inline_formats,
+      split.beforeInlineFormats,
+    ) &&
+    tail?.content === split.after &&
+    sameInlineFormats(
+      split.after,
+      tail.inline_formats,
+      split.afterInlineFormats,
+    )
+  ) {
+    return { kind: "committed" };
+  }
+  if (source.content === originalContent) {
+    if (!tail) {
+      return { kind: "rolled-back" };
+    }
+    if (tail.content !== split.after) {
+      return { kind: "unresolved" };
+    }
+    if (
+      !sameInlineFormats(
+        split.after,
+        tail.inline_formats,
+        split.afterInlineFormats,
+      )
+    ) {
+      return { kind: "unresolved" };
+    }
+    try {
+      await deleteParagraph(documentId, createdParagraphId);
+      await reloadParagraphs();
+      return { kind: "rolled-back" };
+    } catch (error) {
+      return { kind: "failed", error };
+    }
+  }
+  if (
+    source.content !== split.before ||
+    !paragraphLocks.isLocallyGranted(paragraphId)
+  ) {
+    return { kind: "unresolved" };
+  }
+
+  try {
+    await updateParagraph(documentId, paragraphId, {
+      content: originalContent,
+      inline_formats: originalInlineFormats,
+    });
+    const currentParagraph = currentDocument.paragraphs?.find(
+      (item) => item.id === paragraphId,
+    );
+    if (currentParagraph) {
+      currentParagraph.content = originalContent;
+      currentParagraph.inline_formats = originalInlineFormats;
+    }
+    const restoredTextarea = elements.paragraphList.querySelector(
+      `textarea[data-paragraph-id="${paragraphId}"]`,
+    );
+    if (restoredTextarea) {
+      renderInlineText(
+        restoredTextarea.parentElement.querySelector(
+          ".document-paragraph__formatted-text",
+        ),
+        originalContent,
+        originalInlineFormats,
+      );
+    }
+    scheduleParagraphEdit(
+      paragraphId,
+      originalContent,
+      originalInlineFormats,
+    );
+    await flushParagraphEdit(paragraphId);
+    if (tail?.content === split.after) {
+      await deleteParagraph(documentId, createdParagraphId);
+      await reloadParagraphs();
+      return { kind: "rolled-back" };
+    }
+    await reloadParagraphs();
+    return tail ? { kind: "unresolved" } : { kind: "rolled-back" };
+  } catch (error) {
+    return { kind: "failed", error };
   }
 }
 
 function onFormatToolbarClick(event) {
+  const inlineButton = event.target.closest("[data-inline-format]");
+  if (inlineButton) {
+    const mark = inlineButton.dataset.inlineFormat;
+    if (mark !== "bold" && mark !== "italic") {
+      return;
+    }
+    const paragraph = getActiveParagraph(
+      currentDocument?.paragraphs,
+      activeParagraphId,
+    );
+    if (paragraph) {
+      const selection = inlineSelection?.paragraphId === paragraph.id
+        ? inlineSelection
+        : null;
+      void applyInlineFormatFromToolbar(
+        paragraph.id,
+        mark,
+        selection?.start,
+        selection?.end,
+      );
+    }
+    return;
+  }
   const button = event.target.closest("[data-format]");
   if (!button || !canEdit) {
     return;
   }
   const formatType = button.dataset.format;
-  if (!FORMAT_TYPES.has(formatType)) {
+  if (!isParagraphFormat(formatType)) {
     return;
   }
-  const textarea = elements.paragraphList.querySelector(
-    "textarea[data-paragraph-id]:focus",
+  const paragraph = getActiveParagraph(
+    currentDocument?.paragraphs,
+    activeParagraphId,
   );
-  if (!textarea) {
+  if (!paragraph) {
     showToast("Спочатку встановіть курсор в абзаці.", true);
     return;
   }
-  const paragraphId = Number(textarea.dataset.paragraphId);
-  if (composingParagraphIds.has(paragraphId)) {
+  const paragraphId = paragraph.id;
+  if (
+    composingParagraphIds.has(paragraphId) ||
+    pendingParagraphSplits.has(paragraphId) ||
+    pendingParagraphFormatSaves.has(paragraphId)
+  ) {
     return;
   }
   void applyParagraphFormatFromToolbar(paragraphId, formatType);
 }
 
-async function applyParagraphFormatFromToolbar(paragraphId, formatType) {
+async function applyInlineFormatFromToolbar(
+  paragraphId,
+  mark,
+  selectionStart,
+  selectionEnd,
+) {
+  if (
+    !canEdit ||
+    (mark !== "bold" && mark !== "italic") ||
+    composingParagraphIds.has(paragraphId) ||
+    pendingParagraphSplits.has(paragraphId) ||
+    pendingParagraphFormatSaves.has(paragraphId)
+  ) {
+    return;
+  }
+  const paragraph = currentDocument?.paragraphs?.find(
+    (item) => item.id === paragraphId,
+  );
+  const article = elements.paragraphList.querySelector(
+    `.document-paragraph[data-paragraph-id="${paragraphId}"]`,
+  );
+  const textarea = article?.querySelector("textarea[data-paragraph-id]");
+  if (!paragraph || !article || !textarea) {
+    return;
+  }
+
+  const rememberedSelection =
+    inlineSelection?.paragraphId === paragraphId ? inlineSelection : null;
+  const start = selectionStart ?? rememberedSelection?.start;
+  const end = selectionEnd ?? rememberedSelection?.end;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= end) {
+    return;
+  }
+  const content = textarea.value;
+  if (rememberedSelection && rememberedSelection.content !== content) {
+    updateInlineToolbarState();
+    return;
+  }
   if (!paragraphLocks.isLocallyGranted(paragraphId)) {
     const acquired = await new Promise((resolve) => {
       paragraphLocks.acquire(paragraphId);
@@ -1108,70 +1913,259 @@ async function applyParagraphFormatFromToolbar(paragraphId, formatType) {
       return;
     }
   }
-
-  const paragraph = currentDocument?.paragraphs?.find(
-    (item) => item.id === paragraphId,
-  );
-  const article = elements.paragraphList.querySelector(
-    `.document-paragraph[data-paragraph-id="${paragraphId}"]`,
-  );
-  const textarea = article?.querySelector("textarea[data-paragraph-id]");
-  if (!paragraph || !article || !textarea) {
+  if (textarea.value !== content || composingParagraphIds.has(paragraphId)) {
     return;
   }
 
-  const effectiveFormat =
-    paragraph.format_type === "h1" && formatType === "h1"
-      ? "normal"
-      : formatType;
-  const startedAt = performance.now();
-  paragraph.format_type = effectiveFormat;
-  applyParagraphFormat(
-    article,
-    textarea,
-    effectiveFormat,
-    getOrderedNumber(paragraphId),
-  );
-  updateFormatToolbarState(effectiveFormat);
-  const elapsed = performance.now() - startedAt;
-
+  textarea.focus({ preventScroll: true });
+  textarea.setSelectionRange(start, end);
   const key = paragraphKey(paragraphId);
+  const pendingValue = saveQueue.entries.get(key)?.value;
+  const currentFormats = normalizeInlineFormats(
+    content,
+    pendingValue?.inlineFormats ?? paragraph.inline_formats ?? [],
+  );
+  const updatedFormats = toggleInlineFormat(
+    content,
+    currentFormats,
+    start,
+    end,
+    mark,
+  );
+  if (sameInlineFormats(content, currentFormats, updatedFormats)) {
+    return;
+  }
+
+  const previousFormats = currentFormats;
+  paragraph.inline_formats = updatedFormats;
+  renderInlineText(
+    article.querySelector(".document-paragraph__formatted-text"),
+    content,
+    updatedFormats,
+  );
+  inlineSelection = {
+    paragraphId,
+    start,
+    end,
+    content,
+  };
+  updateInlineToolbarState();
+
   const value = {
-    content: textarea.value,
-    formatType: effectiveFormat,
+    content,
+    formatType: paragraph.format_type ?? "normal",
+    inlineFormats: updatedFormats,
   };
   const save = async (payload) => {
     try {
-      await updateParagraph(documentId, paragraphId, {
-        content: payload.content,
-        format_type: payload.formatType,
-      });
-      const savedParagraph = currentDocument.paragraphs?.find(
+      await saveParagraphValue(paragraphId, payload);
+    } catch (error) {
+      const currentParagraph = currentDocument?.paragraphs?.find(
         (item) => item.id === paragraphId,
       );
-      if (savedParagraph) {
-        savedParagraph.content = payload.content;
-        savedParagraph.format_type = payload.formatType;
+      if (
+        error instanceof ApiError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        textarea.value === payload.content &&
+        currentParagraph &&
+        sameInlineFormats(
+          payload.content,
+          currentParagraph.inline_formats,
+          payload.inlineFormats,
+        )
+      ) {
+        currentParagraph.inline_formats = previousFormats;
+        renderInlineText(
+          article.querySelector(".document-paragraph__formatted-text"),
+          textarea.value,
+          previousFormats,
+        );
+        scheduleParagraphEdit(
+          paragraphId,
+          textarea.value,
+          previousFormats,
+        );
+        saveQueue.set(
+          key,
+          {
+            content: textarea.value,
+            formatType: currentParagraph.format_type,
+            inlineFormats: previousFormats,
+          },
+          saveParagraphValue.bind(null, paragraphId),
+        );
+        updateInlineToolbarState();
       }
-    } catch (error) {
-      handleWriteError(error, paragraphId);
       throw error;
     }
   };
   saveQueue.set(key, value, save);
-  void saveQueue.flush(key);
-  window.requestAnimationFrame(() => {
-    if (elapsed > 100) {
-      console.info(
-        "Локальна зміна формату перевищила 100 мс:",
-        Math.round(elapsed),
-      );
+  scheduleParagraphEdit(paragraphId, content, updatedFormats);
+  await saveQueue.flush(key);
+}
+
+async function applyParagraphFormatFromToolbar(paragraphId, formatType) {
+  if (pendingParagraphFormatSaves.has(paragraphId)) {
+    return;
+  }
+  pendingParagraphFormatSaves.add(paragraphId);
+  updateFormatToolbarState();
+  try {
+    if (!paragraphLocks.isLocallyGranted(paragraphId)) {
+      const acquired = await new Promise((resolve) => {
+        paragraphLocks.acquire(paragraphId);
+        window.setTimeout(() => {
+          resolve(paragraphLocks.isLocallyGranted(paragraphId));
+        }, 300);
+      });
+      if (!acquired) {
+        showToast("Абзац редагує інший користувач.", true);
+        return;
+      }
     }
-  });
+
+    const paragraph = currentDocument?.paragraphs?.find(
+      (item) => item.id === paragraphId,
+    );
+    const article = elements.paragraphList.querySelector(
+      `.document-paragraph[data-paragraph-id="${paragraphId}"]`,
+    );
+    const textarea = article?.querySelector("textarea[data-paragraph-id]");
+    if (!paragraph || !article || !textarea) {
+      return;
+    }
+
+    const previousFormat = paragraph.format_type;
+    const effectiveFormat = toggleParagraphFormat(
+      previousFormat,
+      formatType,
+    );
+    const requestVersion =
+      (paragraphFormatRequestVersions.get(paragraphId) ?? 0) + 1;
+    paragraphFormatRequestVersions.set(paragraphId, requestVersion);
+    const startedAt = performance.now();
+    paragraph.format_type = effectiveFormat;
+    applyParagraphFormat(
+      article,
+      textarea,
+      effectiveFormat,
+      getOrderedParagraphNumber(
+        currentDocument?.paragraphs,
+        paragraphId,
+      ),
+    );
+    updateFormatToolbarState();
+    const elapsed = performance.now() - startedAt;
+
+    const key = paragraphKey(paragraphId);
+    const inlineFormats =
+      saveQueue.entries.get(key)?.value?.inlineFormats ??
+      paragraph.inline_formats ??
+      [];
+    const value = {
+      content: textarea.value,
+      formatType: effectiveFormat,
+      inlineFormats,
+    };
+    const save = async (payload) => {
+      try {
+        await updateParagraph(documentId, paragraphId, {
+          content: payload.content,
+          format_type: payload.formatType,
+          inline_formats: payload.inlineFormats,
+        });
+        const savedParagraph = currentDocument.paragraphs?.find(
+          (item) => item.id === paragraphId,
+        );
+        if (savedParagraph) {
+          savedParagraph.content = payload.content;
+          savedParagraph.format_type = payload.formatType;
+          savedParagraph.inline_formats = payload.inlineFormats;
+        }
+      } catch (error) {
+        const currentParagraph = currentDocument?.paragraphs?.find(
+          (item) => item.id === paragraphId,
+        );
+        if (
+          error instanceof ApiError &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          paragraphFormatRequestVersions.get(paragraphId) === requestVersion &&
+          currentParagraph?.format_type === payload.formatType
+        ) {
+          const restoredFormat = rollbackRejectedParagraphFormat(
+            currentParagraph.format_type,
+            payload.formatType,
+            previousFormat,
+          );
+          currentParagraph.format_type = restoredFormat;
+          const currentArticle = elements.paragraphList.querySelector(
+            `.document-paragraph[data-paragraph-id="${paragraphId}"]`,
+          );
+          const currentTextarea = currentArticle?.querySelector(
+            "textarea[data-paragraph-id]",
+          );
+          if (currentArticle && currentTextarea) {
+            applyParagraphFormat(
+              currentArticle,
+              currentTextarea,
+              restoredFormat,
+              getOrderedParagraphNumber(
+                currentDocument?.paragraphs,
+                paragraphId,
+              ),
+            );
+          }
+          saveQueue.set(
+            key,
+            {
+              content: currentTextarea?.value ?? textarea.value,
+              formatType: restoredFormat,
+              inlineFormats:
+                currentParagraph.inline_formats ?? inlineFormats,
+            },
+            save,
+          );
+          updateFormatToolbarState();
+        }
+        handleWriteError(error, paragraphId);
+        throw error;
+      }
+    };
+    saveQueue.set(key, value, save);
+    scheduleParagraphEdit(
+      paragraphId,
+      value.content,
+      value.inlineFormats,
+    );
+    await saveQueue.flush(key);
+    window.requestAnimationFrame(() => {
+      if (elapsed > 100) {
+        console.info(
+          "Локальна зміна формату перевищила 100 мс:",
+          Math.round(elapsed),
+        );
+      }
+    });
+  } finally {
+    pendingParagraphFormatSaves.delete(paragraphId);
+    updateFormatToolbarState();
+  }
 }
 
 function onParagraphFocusOut(event) {
   const textarea = event.target.closest("textarea[data-paragraph-id]");
+  const nextTextarea = event.relatedTarget?.closest?.(
+    "textarea[data-paragraph-id]",
+  );
+  if (nextTextarea) {
+    activeParagraphId = Number(nextTextarea.dataset.paragraphId);
+  } else if (!elements.formatToolbar?.contains(event.relatedTarget)) {
+    activeParagraphId = null;
+    inlineSelection = null;
+  }
+  updateFormatToolbarState();
   if (textarea && canEdit) {
     void paragraphLocks.focusOut(
       textarea,
@@ -1183,7 +2177,7 @@ function onParagraphFocusOut(event) {
   }
 }
 
-function scheduleParagraphEdit(paragraphId, content) {
+function scheduleParagraphEdit(paragraphId, content, inlineFormats = []) {
   if (
     !paragraphLocks.isLocallyGranted(paragraphId) ||
     collabClient?.state !== "online" ||
@@ -1195,6 +2189,7 @@ function scheduleParagraphEdit(paragraphId, content) {
   if (!pending) {
     pending = {
       content,
+      inlineFormats,
       timer: null,
       flushPromise: null,
       lastSentAt: paragraphEditLastSentAt.get(paragraphId) ?? 0,
@@ -1202,6 +2197,7 @@ function scheduleParagraphEdit(paragraphId, content) {
     paragraphEditTimers.set(paragraphId, pending);
   } else {
     pending.content = content;
+    pending.inlineFormats = inlineFormats;
   }
   if (pending.timer !== null || pending.flushPromise) {
     return;
@@ -1257,6 +2253,7 @@ function flushParagraphEdit(paragraphId) {
           type: "paragraph.edit",
           paragraph_id: paragraphId,
           content: pending.content,
+          inline_formats: pending.inlineFormats,
         })
       ) {
         const sentAt = Date.now();
@@ -1293,11 +2290,31 @@ async function addParagraph() {
   setStructuralActionsBusy(true);
   try {
     const paragraph = await createParagraph(documentId, "");
+    const lockGranted =
+      !paragraphLocks.online ||
+      (await waitForParagraphLock(paragraph.id));
+    if (!lockGranted && paragraphLocks.online) {
+      paragraphLocks.release(paragraph.id);
+    }
     await reloadParagraphs();
     const textarea = elements.paragraphList.querySelector(
       `textarea[data-paragraph-id="${paragraph.id}"]`,
     );
-    textarea?.focus();
+    if (!textarea) {
+      showToast(
+        "Абзац створено, але його не вдалося відкрити. Оновіть документ.",
+        true,
+      );
+      return;
+    }
+    if (!lockGranted) {
+      showToast(
+        "Абзац створено, але блокування не отримано. Перевірте з’єднання й натисніть на абзац ще раз.",
+        true,
+      );
+      return;
+    }
+    textarea.focus();
     showToast("Абзац додано.");
   } catch (error) {
     handleWriteError(error);
@@ -1359,18 +2376,30 @@ async function confirmDeleteParagraph() {
   }
 }
 
-async function reloadParagraphs() {
+function reloadParagraphs() {
+  const reload = paragraphReloadQueue.then(reloadParagraphsFromServer);
+  // Preserve the failure for the caller while keeping later reloads runnable.
+  paragraphReloadQueue = reload.then(
+    () => undefined,
+    () => undefined,
+  );
+  return reload;
+}
+
+async function reloadParagraphsFromServer() {
   const result = await listParagraphs(documentId);
   const paragraphs = result.paragraphs.map((paragraph) => {
     const textarea = elements.paragraphList.querySelector(
       `textarea[data-paragraph-id="${paragraph.id}"]`,
     );
     const dirtyEntry = saveQueue.entries.get(paragraphKey(paragraph.id));
-    const isProtected = textarea && (
-      textarea === document.activeElement ||
-      paragraphLocks.isLocallyGranted(paragraph.id) ||
-      dirtyEntry
-    );
+    const isProtected =
+      textarea &&
+      shouldPreserveParagraphContent({
+        isFocused: textarea === document.activeElement,
+        hasLocalLock: paragraphLocks.isLocallyGranted(paragraph.id),
+        hasPendingSave: Boolean(dirtyEntry),
+      });
     return isProtected
       ? { ...paragraph, content: textarea.value }
       : paragraph;
@@ -1456,158 +2485,137 @@ async function refreshChangedDocument(kinds) {
   }
 }
 
-async function refreshParagraphChanges() {
-  let result;
-  try {
-    result = await listParagraphs(documentId);
-  } catch (error) {
-    handleWriteError(error);
-    return;
-  }
-
-  const previous = new Map(
-    (currentDocument?.paragraphs ?? []).map((paragraph) => [
-      paragraph.id,
-      paragraph,
-    ]),
+function updateFormatToolbarState() {
+  const paragraph = getActiveParagraph(
+    currentDocument?.paragraphs,
+    activeParagraphId,
   );
-  currentDocument.paragraphs = result.paragraphs;
-
-  const resultIds = new Set(result.paragraphs.map((paragraph) => paragraph.id));
-  for (const article of [...elements.paragraphList.querySelectorAll(".document-paragraph[data-paragraph-id]")]) {
-    const paragraphId = Number(article.dataset.paragraphId);
-    if (!resultIds.has(paragraphId)) {
-      article.remove();
-    }
+  if (!paragraph) {
+    activeParagraphId = null;
   }
-
-  let orderedNumber = 0;
-  for (const paragraph of result.paragraphs) {
-    if (paragraph.format_type === "ordered") {
-      orderedNumber += 1;
-    } else {
-      orderedNumber = 0;
-    }
-
-    const article = elements.paragraphList.querySelector(
-      `.document-paragraph[data-paragraph-id="${paragraph.id}"]`,
-    );
-    const textarea = article?.querySelector(
-      "textarea[data-paragraph-id]",
-    );
-    if (!article || !textarea) {
-      const index = result.paragraphs.findIndex(
-        (item) => item.id === paragraph.id,
-      );
-      elements.paragraphList.insertBefore(
-        createParagraphElement(
-          paragraph,
-          index,
-          result.paragraphs.length,
-          paragraph.format_type === "ordered" ? orderedNumber : null,
-        ),
-        elements.paragraphList.children[index] ?? null,
-      );
-      continue;
-    }
-
-    const index = result.paragraphs.findIndex(
-      (item) => item.id === paragraph.id,
-    );
-    const articleAtIndex =
-      elements.paragraphList.children[index];
-    if (articleAtIndex !== article) {
-      elements.paragraphList.insertBefore(
-        article,
-        articleAtIndex ?? null,
-      );
-    }
-
-    const oldParagraph = previous.get(paragraph.id);
-    const isActiveLocalEdit =
-      textarea === document.activeElement &&
-      paragraphLocks.isLocallyGranted(paragraph.id);
-    if (!isActiveLocalEdit && textarea.value !== paragraph.content) {
-      const selectionStart = textarea.selectionStart;
-      const selectionEnd = textarea.selectionEnd;
-      textarea.value = paragraph.content;
-      if (
-        selectionStart !== null &&
-        selectionEnd !== null &&
-        textarea === document.activeElement
-      ) {
-        textarea.setSelectionRange(selectionStart, selectionEnd);
-      }
-    }
-    if (
-      oldParagraph?.format_type !== paragraph.format_type ||
-      (paragraph.format_type === "ordered" &&
-        article.dataset.formatOrderedNumber !== String(orderedNumber))
-    ) {
-      applyParagraphFormat(
-        article,
-        textarea,
-        paragraph.format_type,
-        orderedNumber,
-      );
-    }
-  }
-
-  paragraphLocks.applyAll();
-  elements.paragraphsEmpty.hidden = result.paragraphs.length !== 0;
-}
-
-function getOrderedNumber(paragraphId) {
-  let orderedNumber = 0;
-  for (const paragraph of currentDocument?.paragraphs ?? []) {
-    if (paragraph.format_type === "ordered") {
-      orderedNumber += 1;
-    } else {
-      orderedNumber = 0;
-    }
-    if (paragraph.id === paragraphId) {
-      return orderedNumber;
-    }
-  }
-  return 1;
-}
-
-function updateFormatToolbarState(formatType) {
-  const labels = {
-    normal: "Звичайний текст",
-    h1: "Заголовок H1",
-    bullet: "Маркований список",
-    ordered: "Нумерований список",
-    quote: "Цитата",
-  };
+  const state = getFormatToolbarState({
+    paragraph,
+    canEdit,
+    busy: paragraph
+      ? pendingParagraphFormatSaves.has(paragraph.id)
+      : false,
+    foreignLocked: paragraph
+      ? paragraphLocks.isLockedByOther(paragraph.id)
+      : false,
+  });
   if (elements.formatToolbarStyle) {
     elements.formatToolbarStyle.textContent =
-      labels[formatType] ?? labels.normal;
+      paragraphFormatLabel(state.formatType);
   }
   elements.formatToolbar
     ?.querySelectorAll("[data-format]")
     .forEach((button) => {
-      button.setAttribute(
-        "aria-pressed",
-        String(button.dataset.format === formatType),
+      const buttonState = state.buttons[button.dataset.format];
+      button.disabled = buttonState?.disabled ?? true;
+      button.setAttribute("aria-pressed", buttonState?.ariaPressed ?? "false");
+    });
+  updateInlineToolbarState();
+}
+
+function updateInlineToolbarFromSelection(event) {
+  const textarea =
+    event?.target?.closest?.("textarea[data-paragraph-id]") ??
+    document.activeElement?.closest?.("textarea[data-paragraph-id]");
+  if (textarea) {
+    const paragraphId = Number(textarea.dataset.paragraphId);
+    activeParagraphId = paragraphId;
+    inlineSelection = {
+      paragraphId,
+      start: textarea.selectionStart,
+      end: textarea.selectionEnd,
+      content: textarea.value,
+    };
+    const paragraph = currentDocument?.paragraphs?.find(
+      (item) => item.id === paragraphId,
+    );
+    if (paragraph) {
+      renderInlineText(
+        textarea.parentElement.querySelector(
+          ".document-paragraph__formatted-text",
+        ),
+        textarea.value,
+        paragraph.inline_formats ?? [],
       );
+    }
+  } else if (!elements.formatToolbar?.contains(document.activeElement)) {
+    inlineSelection = null;
+  }
+  updateInlineToolbarState();
+}
+
+function updateInlineToolbarState() {
+  const focusedTextarea = elements.paragraphList.querySelector(
+    "textarea[data-paragraph-id]:focus",
+  );
+  const toolbarHasFocus = elements.formatToolbar?.contains(
+    document.activeElement,
+  );
+  const selection =
+    focusedTextarea &&
+    inlineSelection?.paragraphId ===
+      Number(focusedTextarea.dataset.paragraphId)
+      ? {
+          ...inlineSelection,
+          start: focusedTextarea.selectionStart,
+          end: focusedTextarea.selectionEnd,
+          content: focusedTextarea.value,
+        }
+      : toolbarHasFocus
+        ? inlineSelection
+        : null;
+  const paragraph = selection
+    ? getActiveParagraph(currentDocument?.paragraphs, selection.paragraphId)
+    : null;
+  const pendingValue = paragraph
+    ? saveQueue.entries.get(paragraphKey(paragraph.id))?.value
+    : null;
+  const state = getInlineFormatToolbarState({
+    content: selection?.content ?? "",
+    formats:
+      focusedTextarea && paragraph
+        ? paragraph.inline_formats ?? []
+        : pendingValue?.inlineFormats ?? paragraph?.inline_formats ?? [],
+    selectionStart: selection?.start ?? 0,
+    selectionEnd: selection?.end ?? 0,
+    canEdit,
+    paragraph,
+    foreignLocked: paragraph
+      ? paragraphLocks.isLockedByOther(paragraph.id)
+      : false,
+    busy: paragraph
+      ? composingParagraphIds.has(paragraph.id) ||
+        pendingParagraphSplits.has(paragraph.id) ||
+        pendingParagraphFormatSaves.has(paragraph.id)
+      : false,
+  });
+  elements.formatToolbar
+    ?.querySelectorAll("[data-inline-format]")
+    .forEach((button) => {
+      const buttonState = state.buttons[button.dataset.inlineFormat];
+      button.disabled = buttonState?.disabled ?? true;
+      button.setAttribute("aria-pressed", buttonState?.ariaPressed ?? "false");
     });
 }
 
 function updateFormatToolbarFromFocusedParagraph(event) {
   const textarea = event.target.closest("textarea[data-paragraph-id]");
-  if (!textarea) {
-    return;
-  }
-  const paragraphId = Number(textarea.dataset.paragraphId);
-  const paragraph = currentDocument?.paragraphs?.find(
-    (item) => item.id === paragraphId,
-  );
-  updateFormatToolbarState(paragraph?.format_type ?? "normal");
+  const paragraph = textarea
+    ? getActiveParagraph(
+        currentDocument?.paragraphs,
+        Number(textarea.dataset.paragraphId),
+      )
+    : null;
+  activeParagraphId = paragraph?.id ?? null;
+  updateFormatToolbarState();
 }
 
 function applyParagraphFormat(article, textarea, formatType, orderedNumber) {
-  const format = FORMAT_TYPES.has(formatType) ? formatType : "normal";
+  const format = normalizeParagraphFormat(formatType);
   article.dataset.formatType = format;
   article.dataset.formatOrderedNumber =
     format === "ordered" ? String(orderedNumber ?? 1) : "";
@@ -1620,32 +2628,19 @@ function applyParagraphFormat(article, textarea, formatType, orderedNumber) {
   marker.setAttribute("aria-hidden", "true");
 
   if (format === "h1") {
-    article.classList.add("document-paragraph--h1");
     marker.textContent = "";
   } else if (format === "bullet") {
-    article.classList.add("document-paragraph--bullet");
     marker.textContent = "•";
   } else if (format === "ordered") {
-    article.classList.add("document-paragraph--ordered");
     marker.textContent = `${orderedNumber ?? 1}.`;
   } else if (format === "quote") {
-    article.classList.add("document-paragraph--quote");
     marker.textContent = "";
-  } else {
-    article.classList.add("document-paragraph--normal");
   }
 
-  for (const className of [
-    "document-paragraph--normal",
-    "document-paragraph--h1",
-    "document-paragraph--bullet",
-    "document-paragraph--ordered",
-    "document-paragraph--quote",
-  ]) {
-    if (className !== `document-paragraph--${format}`) {
-      article.classList.remove(className);
-    }
+  for (const className of PARAGRAPH_FORMAT_CLASS_NAMES) {
+    article.classList.remove(className);
   }
+  article.classList.add(paragraphFormatClassName(format));
 
   if (format === "bullet" || format === "ordered") {
     article.insertBefore(marker, textarea.parentElement);
@@ -2390,11 +3385,7 @@ async function createNewDocument() {
 }
 
 function setFormatToolbarEnabled() {
-  elements.formatToolbar
-    ?.querySelectorAll("[data-format]")
-    .forEach((button) => {
-      button.disabled = false;
-    });
+  updateFormatToolbarState();
 }
 
 function setReadOnly(message) {
@@ -2415,6 +3406,7 @@ function setReadOnly(message) {
     controls.remove();
   });
   paragraphLocks.applyAll();
+  updateFormatToolbarState();
   elements.readonlyMessage.textContent = message;
   elements.readonlyBanner.hidden = false;
   elements.actions.hidden = true;
@@ -2429,6 +3421,7 @@ function handleWriteError(error, paragraphId = null) {
   } else if (error instanceof ApiError && error.status === 409) {
     if (Number.isSafeInteger(paragraphId)) {
       paragraphLocks.markRestConflict(paragraphId);
+      updateFormatToolbarState();
       showToast("Абзац зараз редагує інший користувач", true);
     }
   }

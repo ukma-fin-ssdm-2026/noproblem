@@ -25,6 +25,10 @@ from src.documents.errors import (
     InsertPositionError,
     MovePositionError,
 )
+from src.documents.inline_formats import (
+    InlineFormatRange,
+    normalize_inline_formats,
+)
 from src.documents.models import (
     AccessMode,
     CreateOutcome,
@@ -193,6 +197,7 @@ class InMemoryParagraphRepository:
         position: int | None,
         content: str,
         format_type: ParagraphFormat = ParagraphFormat.NORMAL,
+        inline_formats: tuple[InlineFormatRange, ...] = (),
     ) -> Paragraph:
         store = self._store
         with store.lock:
@@ -206,6 +211,9 @@ class InMemoryParagraphRepository:
                 position=target,
                 content=content,
                 format_type=format_type,
+                inline_formats=normalize_inline_formats(
+                    content, list(inline_formats)
+                ),
             )
             store.next_paragraph_id += 1
             ordered.insert(target, paragraph)
@@ -219,6 +227,7 @@ class InMemoryParagraphRepository:
         content: str | None,
         position: int | None,
         format_type: ParagraphFormat | None = None,
+        inline_formats: tuple[InlineFormatRange, ...] | None = None,
     ) -> Paragraph | None:
         store = self._store
         with store.lock:
@@ -234,12 +243,20 @@ class InMemoryParagraphRepository:
             new_format = (
                 current.format_type if format_type is None else format_type
             )
+            new_inline_formats = (
+                current.inline_formats
+                if inline_formats is None
+                else normalize_inline_formats(
+                    new_content, list(inline_formats)
+                )
+            )
             ordered.insert(
                 target,
                 replace(
                     current,
                     content=new_content,
                     format_type=new_format,
+                    inline_formats=new_inline_formats,
                 ),
             )
             store.paragraphs[document_id] = _renumbered(ordered)
