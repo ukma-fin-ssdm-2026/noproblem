@@ -26,6 +26,7 @@ import {
   splitInlineFormats,
   toggleInlineFormat,
   transformInlineFormats,
+  utf16ToCodePointOffset,
 } from "../core/inline-formats.mjs";
 import {
   MAX_PARAGRAPH_LENGTH,

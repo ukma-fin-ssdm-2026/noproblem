@@ -286,4 +286,15 @@ test("paragraph content is sent through the textarea text value, not HTML", asyn
   assert.equal(textarea.value, untrustedText);
 });
 
+test("document rendering imports its Unicode offset converter", async () => {
+  const source = await readFile(
+    new URL("../pages/document.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /import\s*\{[^}]*\butf16ToCodePointOffset\b[^}]*\}\s*from "\.\.\/core\/inline-formats\.mjs"/s,
+  );
+});
+
 //p.s. File was created with Copilot assistance and reviewed by Olha Bidochka
