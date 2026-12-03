@@ -274,7 +274,13 @@ export class ParagraphLocks {
   }
 
   acquire(paragraphId) {
-    if (!this.getCanEdit() || !this.online || !Number.isSafeInteger(paragraphId) || paragraphId < 1) {
+    if (
+      !this.getCanEdit() ||
+      !this.online ||
+      !Number.isSafeInteger(paragraphId) ||
+      paragraphId < 1 ||
+      this.localGrants.has(paragraphId)
+    ) {
       return;
     }
     const client = this.getClient();

@@ -2300,11 +2300,31 @@ async function addParagraph() {
   setStructuralActionsBusy(true);
   try {
     const paragraph = await createParagraph(documentId, "");
+    const lockGranted =
+      !paragraphLocks.online ||
+      (await waitForParagraphLock(paragraph.id));
+    if (!lockGranted && paragraphLocks.online) {
+      paragraphLocks.release(paragraph.id);
+    }
     await reloadParagraphs();
     const textarea = elements.paragraphList.querySelector(
       `textarea[data-paragraph-id="${paragraph.id}"]`,
     );
-    textarea?.focus();
+    if (!textarea) {
+      showToast(
+        "Абзац створено, але його не вдалося відкрити. Оновіть документ.",
+        true,
+      );
+      return;
+    }
+    if (!lockGranted) {
+      showToast(
+        "Абзац створено, але блокування не отримано. Перевірте з’єднання й натисніть на абзац ще раз.",
+        true,
+      );
+      return;
+    }
+    textarea.focus();
     showToast("Абзац додано.");
   } catch (error) {
     handleWriteError(error);
