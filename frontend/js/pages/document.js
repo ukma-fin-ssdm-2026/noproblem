@@ -188,7 +188,7 @@ const LIVE_EDIT_INTERVAL_MS = 200;
 const DOCUMENT_REFRESH_INTERVAL_MS = 300;
 const pendingDocumentChanges = new Set();
 let documentRefreshTimer = null;
-let formatRefreshTimer = null;
+let paragraphReloadQueue = Promise.resolve();
 let documentRefreshInFlight = false;
 let lastDocumentRefreshAt = 0;
 let lastDocumentChangeAt = 0;
@@ -718,18 +718,6 @@ function startCollabClient() {
       );
     }
     updateInlineToolbarState();
-  });
-  collabClient.on("document.changed", (message) => {
-    if (message?.kind !== "paragraphs") {
-      return;
-    }
-    if (formatRefreshTimer !== null) {
-      window.clearTimeout(formatRefreshTimer);
-    }
-    formatRefreshTimer = window.setTimeout(() => {
-      formatRefreshTimer = null;
-      void refreshParagraphChanges();
-    }, DOCUMENT_REFRESH_INTERVAL_MS);
   });
   collabClient.on("error", (message) => {
     console.warn("Помилка протоколу Collab.", message?.code, message?.message);
@@ -1287,10 +1275,11 @@ function updateParagraphElement(article, paragraph, index, count) {
     textarea.setAttribute("aria-label", `Абзац ${index + 1}`);
     const pending = saveQueue.entries.get(paragraphKey(paragraph.id));
     const dirty = Boolean(pending);
-    const protectedFromRefresh =
-      textarea === document.activeElement ||
-      paragraphLocks.isLocallyGranted(paragraph.id) ||
-      dirty;
+    const protectedFromRefresh = shouldPreserveParagraphContent({
+      isFocused: textarea === document.activeElement,
+      hasLocalLock: paragraphLocks.isLocallyGranted(paragraph.id),
+      hasPendingSave: dirty,
+    });
     if (!protectedFromRefresh && textarea.value !== paragraph.content) {
       textarea.value = paragraph.content;
     }
@@ -2386,18 +2375,30 @@ async function confirmDeleteParagraph() {
   }
 }
 
-async function reloadParagraphs() {
+function reloadParagraphs() {
+  const reload = paragraphReloadQueue.then(reloadParagraphsFromServer);
+  // Preserve the failure for the caller while keeping later reloads runnable.
+  paragraphReloadQueue = reload.then(
+    () => undefined,
+    () => undefined,
+  );
+  return reload;
+}
+
+async function reloadParagraphsFromServer() {
   const result = await listParagraphs(documentId);
   const paragraphs = result.paragraphs.map((paragraph) => {
     const textarea = elements.paragraphList.querySelector(
       `textarea[data-paragraph-id="${paragraph.id}"]`,
     );
     const dirtyEntry = saveQueue.entries.get(paragraphKey(paragraph.id));
-    const isProtected = textarea && (
-      textarea === document.activeElement ||
-      paragraphLocks.isLocallyGranted(paragraph.id) ||
-      dirtyEntry
-    );
+    const isProtected =
+      textarea &&
+      shouldPreserveParagraphContent({
+        isFocused: textarea === document.activeElement,
+        hasLocalLock: paragraphLocks.isLocallyGranted(paragraph.id),
+        hasPendingSave: Boolean(dirtyEntry),
+      });
     return isProtected
       ? { ...paragraph, content: textarea.value }
       : paragraph;
@@ -2481,143 +2482,6 @@ async function refreshChangedDocument(kinds) {
       showToast(errorMessage(error, "Не вдалося оновити назву документа."), true);
     }
   }
-}
-
-async function refreshParagraphChanges() {
-  let result;
-  try {
-    result = await listParagraphs(documentId);
-  } catch (error) {
-    handleWriteError(error);
-    return;
-  }
-
-  const previous = new Map(
-    (currentDocument?.paragraphs ?? []).map((paragraph) => [
-      paragraph.id,
-      paragraph,
-    ]),
-  );
-  result.paragraphs = result.paragraphs.map((paragraph) => {
-    const textarea = elements.paragraphList.querySelector(
-      `textarea[data-paragraph-id="${paragraph.id}"]`,
-    );
-    const previousParagraph = previous.get(paragraph.id);
-    if (
-      !previousParagraph ||
-      !shouldPreserveParagraphContent({
-        isFocused: textarea === document.activeElement,
-        hasLocalLock: paragraphLocks.isLocallyGranted(paragraph.id),
-        hasPendingSave: saveQueue.entries.has(paragraphKey(paragraph.id)),
-      })
-    ) {
-      return paragraph;
-    }
-    const pendingValue = saveQueue.entries.get(
-      paragraphKey(paragraph.id),
-    )?.value;
-    return {
-      ...paragraph,
-      content:
-        pendingValue?.content ?? textarea?.value ?? previousParagraph.content,
-      inline_formats:
-        pendingValue?.inlineFormats ??
-        previousParagraph.inline_formats ??
-        [],
-    };
-  });
-  currentDocument.paragraphs = result.paragraphs;
-
-  const resultIds = new Set(result.paragraphs.map((paragraph) => paragraph.id));
-  for (const article of [...elements.paragraphList.querySelectorAll(".document-paragraph[data-paragraph-id]")]) {
-    const paragraphId = Number(article.dataset.paragraphId);
-    if (!resultIds.has(paragraphId)) {
-      article.remove();
-    }
-  }
-
-  let orderedNumber = 0;
-  for (const paragraph of result.paragraphs) {
-    if (paragraph.format_type === "ordered") {
-      orderedNumber += 1;
-    } else {
-      orderedNumber = 0;
-    }
-
-    const article = elements.paragraphList.querySelector(
-      `.document-paragraph[data-paragraph-id="${paragraph.id}"]`,
-    );
-    const textarea = article?.querySelector(
-      "textarea[data-paragraph-id]",
-    );
-    if (!article || !textarea) {
-      const index = result.paragraphs.findIndex(
-        (item) => item.id === paragraph.id,
-      );
-      elements.paragraphList.insertBefore(
-        createParagraphElement(
-          paragraph,
-          index,
-          result.paragraphs.length,
-          paragraph.format_type === "ordered" ? orderedNumber : null,
-        ),
-        elements.paragraphList.children[index] ?? null,
-      );
-      continue;
-    }
-
-    const index = result.paragraphs.findIndex(
-      (item) => item.id === paragraph.id,
-    );
-    const articleAtIndex =
-      elements.paragraphList.children[index];
-    if (articleAtIndex !== article) {
-      elements.paragraphList.insertBefore(
-        article,
-        articleAtIndex ?? null,
-      );
-    }
-
-    const oldParagraph = previous.get(paragraph.id);
-    const preserveLocalContent = shouldPreserveParagraphContent({
-      isFocused: textarea === document.activeElement,
-      hasLocalLock: paragraphLocks.isLocallyGranted(paragraph.id),
-      hasPendingSave: saveQueue.entries.has(paragraphKey(paragraph.id)),
-    });
-    if (!preserveLocalContent && textarea.value !== paragraph.content) {
-      const selectionStart = textarea.selectionStart;
-      const selectionEnd = textarea.selectionEnd;
-      textarea.value = paragraph.content;
-      if (
-        selectionStart !== null &&
-        selectionEnd !== null &&
-        textarea === document.activeElement
-      ) {
-        textarea.setSelectionRange(selectionStart, selectionEnd);
-      }
-    }
-    renderInlineText(
-      article.querySelector(".document-paragraph__formatted-text"),
-      textarea.value,
-      paragraph.inline_formats ?? [],
-    );
-    if (
-      oldParagraph?.format_type !== paragraph.format_type ||
-      (paragraph.format_type === "ordered" &&
-        article.dataset.formatOrderedNumber !== String(orderedNumber))
-    ) {
-      applyParagraphFormat(
-        article,
-        textarea,
-        paragraph.format_type,
-        orderedNumber,
-      );
-    }
-  }
-
-  paragraphLocks.applyAll();
-  elements.paragraphsEmpty.hidden = result.paragraphs.length !== 0;
-  updateFormatToolbarState();
 }
 
 function updateFormatToolbarState() {
