@@ -19,6 +19,7 @@ import {
 import { ApiError } from "../api/client.js";
 import { DocumentSaveQueue } from "../core/document-save-queue.js";
 import {
+  codePointToUtf16Offset,
   getInlineFormatToolbarState,
   getInlineRuns,
   normalizeInlineFormats,
@@ -150,6 +151,7 @@ let noAccessStatus = "requestable";
 let canEdit = false;
 let activeParagraphId = null;
 let inlineSelection = null;
+let inlinePointerSelection = null;
 let selectedParagraph = null;
 let retryLoad = loadDocument;
 let collabClient = null;
@@ -213,6 +215,10 @@ elements.documentTitle.addEventListener("blur", () => {
 });
 elements.paragraphList.addEventListener("input", onParagraphInput);
 elements.paragraphList.addEventListener("scroll", onParagraphScroll, true);
+elements.paragraphList.addEventListener("pointerdown", onInlineOverlayPointerDown);
+elements.paragraphList.addEventListener("pointermove", onInlineOverlayPointerMove);
+elements.paragraphList.addEventListener("pointerup", onInlineOverlayPointerEnd);
+elements.paragraphList.addEventListener("pointercancel", onInlineOverlayPointerEnd);
 elements.paragraphList.addEventListener("select", updateInlineToolbarFromSelection);
 elements.paragraphList.addEventListener("keyup", updateInlineToolbarFromSelection);
 elements.paragraphList.addEventListener("mouseup", updateInlineToolbarFromSelection);
@@ -927,15 +933,255 @@ function renderInlineText(container, content, inlineFormats) {
   syncParagraphOverlayScroll(textarea);
 }
 
+function renderInlineCaret(formattedText, formattedContent, textarea) {
+  formattedText.querySelector(".document-paragraph__caret")?.remove();
+  if (
+    textarea !== document.activeElement ||
+    textarea.selectionStart !== textarea.selectionEnd
+  ) {
+    return;
+  }
+
+  const caret = document.createElement("span");
+  caret.className = "document-paragraph__caret";
+  caret.setAttribute("aria-hidden", "true");
+  formattedText.append(caret);
+
+  const targetOffset = textarea.selectionStart;
+  const walker = document.createTreeWalker(
+    formattedContent,
+    NodeFilter.SHOW_TEXT,
+  );
+  let node = walker.nextNode();
+  let consumed = 0;
+  let targetNode = formattedContent;
+  let targetNodeOffset = 0;
+  while (node) {
+    const length = node.textContent.length;
+    if (targetOffset <= consumed + length) {
+      targetNode = node;
+      targetNodeOffset = targetOffset - consumed;
+      break;
+    }
+    consumed += length;
+    node = walker.nextNode();
+  }
+  if (!node) {
+    targetNode = formattedContent;
+    targetNodeOffset = formattedContent.childNodes.length;
+  }
+
+  const range = document.createRange();
+  range.setStart(targetNode, targetNodeOffset);
+  range.collapse(true);
+  let caretRect = range.getBoundingClientRect();
+  let caretLeft = caretRect.left;
+  if (!caretRect.height && targetOffset > 0) {
+    const previousOffset = targetOffset - 1;
+    const previousRange = document.createRange();
+    const previousWalker = document.createTreeWalker(
+      formattedContent,
+      NodeFilter.SHOW_TEXT,
+    );
+    let previousNode = previousWalker.nextNode();
+    let previousConsumed = 0;
+    while (previousNode) {
+      const length = previousNode.textContent.length;
+      if (previousOffset < previousConsumed + length) {
+        previousRange.setStart(previousNode, previousOffset - previousConsumed);
+        previousRange.setEnd(previousNode, previousOffset - previousConsumed + 1);
+        break;
+      }
+      previousConsumed += length;
+      previousNode = previousWalker.nextNode();
+    }
+    if (previousNode) {
+      caretRect = previousRange.getBoundingClientRect();
+      caretLeft = caretRect.right;
+    }
+  }
+
+  const overlayRect = formattedText.getBoundingClientRect();
+  const styles = getComputedStyle(textarea);
+  const lineHeight =
+    Number.parseFloat(styles.lineHeight) || Number.parseFloat(styles.fontSize);
+  if (!caretRect.height) {
+    const contentRect = formattedContent.getBoundingClientRect();
+    caretRect = {
+      top: contentRect.top,
+      height: lineHeight,
+    };
+    caretLeft = targetOffset === 0 ? contentRect.left : contentRect.right;
+  }
+  caret.style.left = `${caretLeft - overlayRect.left}px`;
+  caret.style.top = `${caretRect.top - overlayRect.top}px`;
+  caret.style.height = `${caretRect.height || lineHeight}px`;
+}
+
 function syncParagraphOverlayScroll(textarea) {
   if (!textarea) {
     return;
   }
-  const formattedContent = textarea.parentElement.querySelector(
+  const formattedText = textarea.parentElement.querySelector(
+    ".document-paragraph__formatted-text",
+  );
+  const formattedContent = formattedText.querySelector(
     ".document-paragraph__formatted-content",
   );
   formattedContent.style.transform =
     `translate(${-textarea.scrollLeft}px, ${-textarea.scrollTop}px)`;
+  renderInlineCaret(formattedText, formattedContent, textarea);
+}
+
+function getInlineCaretOffsetAtPoint(
+  formattedContent,
+  content,
+  clientX,
+  clientY,
+) {
+  const caretPosition = document.caretPositionFromPoint?.(clientX, clientY);
+  const legacyRange = caretPosition
+    ? null
+    : document.caretRangeFromPoint?.(clientX, clientY);
+  const node = caretPosition?.offsetNode ?? legacyRange?.startContainer;
+  const offset = caretPosition?.offset ?? legacyRange?.startOffset;
+  if (!node || !formattedContent.contains(node)) {
+    const rect = formattedContent.getBoundingClientRect();
+    return clientX < rect.left || clientY < rect.top ? 0 : content.length;
+  }
+  const range = document.createRange();
+  range.selectNodeContents(formattedContent);
+  range.setEnd(node, offset);
+  const utf16Offset = range.toString().length;
+  return codePointToUtf16Offset(
+    content,
+    utf16ToCodePointOffset(content, utf16Offset),
+  );
+}
+
+function getInlineWordSelection(content, offset) {
+  const characters = Array.from(content);
+  if (!characters.length) {
+    return { start: offset, end: offset };
+  }
+  const isWordCharacter = (character) => /[\p{L}\p{N}_]/u.test(character);
+  let wordIndex = utf16ToCodePointOffset(content, offset);
+  if (
+    wordIndex >= characters.length ||
+    !isWordCharacter(characters[wordIndex])
+  ) {
+    wordIndex = Math.max(0, wordIndex - 1);
+  }
+  if (!isWordCharacter(characters[wordIndex])) {
+    const start = codePointToUtf16Offset(content, wordIndex);
+    return { start, end: codePointToUtf16Offset(content, wordIndex + 1) };
+  }
+  let start = wordIndex;
+  let end = wordIndex + 1;
+  while (start > 0 && isWordCharacter(characters[start - 1])) {
+    start -= 1;
+  }
+  while (end < characters.length && isWordCharacter(characters[end])) {
+    end += 1;
+  }
+  return {
+    start: codePointToUtf16Offset(content, start),
+    end: codePointToUtf16Offset(content, end),
+  };
+}
+
+function onInlineOverlayPointerDown(event) {
+  const formattedText = event.target.closest?.(
+    ".document-paragraph__formatted-text",
+  );
+  if (!formattedText || !event.isPrimary || event.button !== 0) {
+    return;
+  }
+  const textarea = formattedText.parentElement.querySelector(
+    "textarea[data-paragraph-id]",
+  );
+  if (!textarea || textarea.readOnly) {
+    formattedText.style.pointerEvents = "none";
+    return;
+  }
+  const formattedContent = formattedText.querySelector(
+    ".document-paragraph__formatted-content",
+  );
+  const offset = getInlineCaretOffsetAtPoint(
+    formattedContent,
+    textarea.value,
+    event.clientX,
+    event.clientY,
+  );
+  event.preventDefault();
+  const wordSelection =
+    event.detail >= 2
+      ? getInlineWordSelection(textarea.value, offset)
+      : null;
+  const shiftAnchor =
+    event.shiftKey && textarea === document.activeElement
+      ? textarea.selectionDirection === "backward"
+        ? textarea.selectionEnd
+        : textarea.selectionStart
+      : offset;
+  const anchor = wordSelection ? offset : shiftAnchor;
+  const start = wordSelection?.start ?? Math.min(anchor, offset);
+  const end = wordSelection?.end ?? Math.max(anchor, offset);
+  textarea.focus({ preventScroll: true });
+  textarea.setSelectionRange(
+    start,
+    end,
+    offset < anchor ? "backward" : "forward",
+  );
+  if (!wordSelection) {
+    inlinePointerSelection = {
+      pointerId: event.pointerId,
+      anchor,
+      textarea,
+      formattedText,
+      formattedContent,
+    };
+    formattedText.setPointerCapture(event.pointerId);
+  }
+  updateInlineToolbarFromSelection({ target: textarea });
+}
+
+function onInlineOverlayPointerMove(event) {
+  if (
+    !inlinePointerSelection ||
+    event.pointerId !== inlinePointerSelection.pointerId
+  ) {
+    return;
+  }
+  const selection = inlinePointerSelection;
+  const focus = getInlineCaretOffsetAtPoint(
+    selection.formattedContent,
+    selection.textarea.value,
+    event.clientX,
+    event.clientY,
+  );
+  const start = Math.min(selection.anchor, focus);
+  const end = Math.max(selection.anchor, focus);
+  selection.textarea.setSelectionRange(
+    start,
+    end,
+    focus < selection.anchor ? "backward" : "forward",
+  );
+  updateInlineToolbarFromSelection({ target: selection.textarea });
+}
+
+function onInlineOverlayPointerEnd(event) {
+  if (
+    !inlinePointerSelection ||
+    event.pointerId !== inlinePointerSelection.pointerId
+  ) {
+    return;
+  }
+  const { formattedText, pointerId } = inlinePointerSelection;
+  inlinePointerSelection = null;
+  if (formattedText.hasPointerCapture(pointerId)) {
+    formattedText.releasePointerCapture(pointerId);
+  }
 }
 
 function onParagraphScroll(event) {

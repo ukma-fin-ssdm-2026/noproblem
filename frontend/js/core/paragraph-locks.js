@@ -254,6 +254,12 @@ export class ParagraphLocks {
         locked ||
         this.forbidden.has(paragraphId) ||
         waitingForGrant;
+      const formattedText = article.querySelector(
+        ".document-paragraph__formatted-text",
+      );
+      if (formattedText) {
+        formattedText.style.pointerEvents = textarea.readOnly ? "none" : "auto";
+      }
     }
     article.querySelectorAll(".document-paragraph__controls button").forEach((button) => {
       button.disabled = locked || button.dataset.baseDisabled === "true";
