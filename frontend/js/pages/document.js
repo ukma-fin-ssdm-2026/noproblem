@@ -2740,7 +2740,8 @@ function createShareRequestElement(request) {
       : "Запит на доступ до документа";
   const requester = document.createElement("p");
   requester.className = "share-request__requester";
-  requester.textContent = `Ідентифікатор користувача: ${request.requester_id}`;
+  requester.textContent =
+    `Від: ${request.requester_name} (${request.requester_email})`;
   const created = document.createElement("p");
   created.className = "share-request__date";
   created.textContent = `Надіслано: ${formatAccessRequestDate(request.created_at)}`;

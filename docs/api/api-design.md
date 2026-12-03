@@ -69,8 +69,8 @@
 | `GET /documents/{document_id}/access` | Переглянути учасників; лише Owner | `200` | `401`, `403` |
 | `PUT /documents/{document_id}/access` | Надати роль або змінити її; лише Owner | `200` | `401`, `403`, `404`, `409`, `422` |
 | `PUT /documents/{document_id}/access/mode` | Змінити режим доступу; лише Owner | `200` | `401`, `403`, `422` |
-| `POST /documents/{document_id}/access/requests` | Надіслати запит на доступ | `201` | `401`, `403`, `409`, `422` |
-| `GET /documents/{document_id}/access/requests` | Переглянути очікувані запити; лише Owner | `200` | `401`, `403`, `422` |
+| `POST /documents/{document_id}/access/requests` | Надіслати запит на доступ або роль Editor | `201` | `401`, `403`, `409`, `422` |
+| `GET /documents/{document_id}/access/requests` | Переглянути очікувані запити з ім’ям та email автора; лише Owner | `200` | `401`, `403`, `422` |
 | `GET /documents/{document_id}/access/requests/mine` | Переглянути власні запити та результати | `200` | `401`, `422` |
 | `POST /documents/{document_id}/access/requests/{request_id}/approve` | Підтвердити запит; лише Owner | `200` | `401`, `403`, `404`, `409`, `422` |
 | `POST /documents/{document_id}/access/requests/{request_id}/reject` | Відхилити запит; лише Owner | `200` | `401`, `403`, `404`, `409`, `422` |

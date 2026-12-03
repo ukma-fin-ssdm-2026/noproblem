@@ -19,9 +19,9 @@ from src.api.common import (
     VALIDATION_ERROR_RESPONSE,
     error_response,
 )
-from src.api.security import get_access, require_user
+from src.api.security import get_access, get_iam, require_user
 from src.documents.models import AccessMode
-from src.iam import AccessService, Member, Role, UserView
+from src.iam import AccessService, AuthService, Member, Role, UserView
 from src.iam.models import (
     AccessRequest,
     AccessRequestStatus,
@@ -84,6 +84,12 @@ class AccessModeResponse(BaseModel):
     mode: AccessMode
 
 
+class AccessRequestPayload(BaseModel):
+    """Тип запиту, якщо запитується роль Editor."""
+
+    request_type: Literal["role"]
+
+
 class AccessRequestResponse(BaseModel):
     """Запит на доступ або зміну ролі."""
 
@@ -110,6 +116,13 @@ class AccessRequestResponse(BaseModel):
         )
 
 
+class OwnerAccessRequestResponse(AccessRequestResponse):
+    """Запит на доступ із контактними даними автора; лише для Owner."""
+
+    requester_name: str
+    requester_email: str
+
+
 class AccessRequestsResponse(BaseModel):
     """Список запитів."""
 
@@ -125,6 +138,12 @@ class AccessRequestsResponse(BaseModel):
                 for request in requests
             ]
         )
+
+
+class OwnerAccessRequestsResponse(BaseModel):
+    """Список очікуваних запитів із даними авторів; лише для Owner."""
+
+    requests: list[OwnerAccessRequestResponse]
 
 
 @router.get(
@@ -179,11 +198,12 @@ def change_access_mode(
     "/requests",
     response_model=AccessRequestResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Надіслати запит на доступ",
+    summary="Надіслати запит на доступ або роль Editor",
     description=(
-        "Надсилає власнику запит на доступ до документа з обмеженим "
-        "режимом (FR-046, FR-047). Поки запит очікує, повторне надсилання "
-        "повертає 409 (FR-051)."
+        "Без тіла надсилає запит на доступ (FR-046, FR-047). Гість може "
+        'передати {"request_type":"role"}, щоб запитати роль Editor '
+        "(FR-053–FR-056). Поки запит того самого типу очікує, повторне "
+        "надсилання повертає 409 (FR-051)."
     ),
     responses={
         status.HTTP_401_UNAUTHORIZED: UNAUTHORIZED_RESPONSE,
@@ -200,18 +220,26 @@ def change_access_mode(
 )
 def request_document_access(
     document_id: DocumentId,
+    payload: AccessRequestPayload | None = None,
     user: UserView = Depends(require_user),
     access: AccessService = Depends(get_access),
 ) -> AccessRequestResponse:
-    request = access.request_access(user.id, document_id)
+    request = (
+        access.request_role(user.id, document_id)
+        if payload is not None
+        else access.request_access(user.id, document_id)
+    )
     return AccessRequestResponse.from_request(request)
 
 
 @router.get(
     "/requests",
-    response_model=AccessRequestsResponse,
+    response_model=OwnerAccessRequestsResponse,
     summary="Очікувані запити на доступ",
-    description="Повертає запити, що очікують розгляду. Лише для Owner.",
+    description=(
+        "Повертає запити, що очікують розгляду, з ім’ям та email автора. "
+        "Лише для Owner."
+    ),
     responses={
         status.HTTP_401_UNAUTHORIZED: UNAUTHORIZED_RESPONSE,
         status.HTTP_403_FORBIDDEN: FORBIDDEN_RESPONSE,
@@ -222,9 +250,24 @@ def list_access_requests(
     document_id: DocumentId,
     user: UserView = Depends(require_user),
     access: AccessService = Depends(get_access),
-) -> AccessRequestsResponse:
+    iam: AuthService = Depends(get_iam),
+) -> OwnerAccessRequestsResponse:
     requests = access.pending_access_requests(user.id, document_id)
-    return AccessRequestsResponse.from_requests(requests)
+    requester_responses: list[OwnerAccessRequestResponse] = []
+    for request in requests:
+        requester = iam.get_user(request.requester_id)
+        if requester is None:
+            raise RuntimeError(
+                "Автор запиту не знайдений у сховищі користувачів."
+            )
+        requester_responses.append(
+            OwnerAccessRequestResponse(
+                **AccessRequestResponse.from_request(request).model_dump(),
+                requester_name=requester.name,
+                requester_email=requester.email,
+            )
+        )
+    return OwnerAccessRequestsResponse(requests=requester_responses)
 
 
 @router.get(
@@ -266,16 +309,16 @@ def _review_request(
 @router.post(
     "/requests/{request_id}/approve",
     response_model=AccessRequestResponse,
-    summary="Підтвердити запит на доступ",
+    summary="Підтвердити запит на доступ або роль",
     description=(
-        "Підтверджує запит, надаючи користувачу роль Guest (FR-049). "
-        "Лише для Owner."
+        "Підтверджує запит на доступ із наданням ролі Guest або запит "
+        "ролі з наданням Editor (FR-049, FR-056). Лише для Owner."
     ),
     responses={
         status.HTTP_401_UNAUTHORIZED: UNAUTHORIZED_RESPONSE,
         status.HTTP_403_FORBIDDEN: FORBIDDEN_RESPONSE,
         status.HTTP_404_NOT_FOUND: error_response(
-            "Запит не знайдено.", "Запит на доступ не знайдено."
+            "Запит не знайдено.", "Запит на доступ або роль не знайдено."
         ),
         status.HTTP_409_CONFLICT: error_response(
             "Запит уже розглянуто.",
@@ -296,7 +339,7 @@ def approve_access_request(
 @router.post(
     "/requests/{request_id}/reject",
     response_model=AccessRequestResponse,
-    summary="Відхилити запит на доступ",
+    summary="Відхилити запит на доступ або роль",
     description=(
         "Відхиляє запит, не надаючи доступу. Статус буде доступний "
         "користувачу в його списку запитів (FR-050). Лише для Owner."
@@ -305,7 +348,7 @@ def approve_access_request(
         status.HTTP_401_UNAUTHORIZED: UNAUTHORIZED_RESPONSE,
         status.HTTP_403_FORBIDDEN: FORBIDDEN_RESPONSE,
         status.HTTP_404_NOT_FOUND: error_response(
-            "Запит не знайдено.", "Запит на доступ не знайдено."
+            "Запит не знайдено.", "Запит на доступ або роль не знайдено."
         ),
         status.HTTP_409_CONFLICT: error_response(
             "Запит уже розглянуто.",
