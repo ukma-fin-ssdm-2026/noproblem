@@ -382,7 +382,8 @@ class PostgresVersionRepository:
             target = _to_document_version(row)
 
             current_rows = conn.execute(
-                "SELECT position, content, format_type FROM paragraphs "
+                "SELECT position, content, format_type, inline_formats "
+                "FROM paragraphs "
                 "WHERE document_id = %s ORDER BY position",
                 (document_id,),
             ).fetchall()
@@ -391,6 +392,9 @@ class PostgresVersionRepository:
                     position=paragraph["position"],
                     content=paragraph["content"],
                     format_type=ParagraphFormat(paragraph["format_type"]),
+                    inline_formats=normalize_inline_formats(
+                        paragraph["content"], paragraph["inline_formats"]
+                    ),
                 )
                 for paragraph in current_rows
             )
@@ -403,6 +407,9 @@ class PostgresVersionRepository:
                         "position": paragraph.position,
                         "content": paragraph.content,
                         "format_type": paragraph.format_type.value,
+                        "inline_formats": serialize_inline_formats(
+                            paragraph.inline_formats
+                        ),
                     }
                     for paragraph in paragraphs
                 ]
@@ -424,13 +431,16 @@ class PostgresVersionRepository:
             for paragraph in target.paragraphs:
                 conn.execute(
                     "INSERT INTO paragraphs "
-                    "(document_id, position, content, format_type) "
-                    "VALUES (%s, %s, %s, %s)",
+                    "(document_id, position, content, format_type, "
+                    "inline_formats) VALUES (%s, %s, %s, %s, %s)",
                     (
                         document_id,
                         paragraph.position,
                         paragraph.content,
                         paragraph.format_type.value,
+                        Jsonb(
+                            serialize_inline_formats(paragraph.inline_formats)
+                        ),
                     ),
                 )
             conn.execute(

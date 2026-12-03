@@ -51,6 +51,12 @@ from src.documents.errors import (
     ParagraphLockedError,
     ParagraphNotFoundError,
 )
+from src.documents.inline_formats import (
+    InlineFormatMark,
+    InlineFormatRange,
+    normalize_inline_formats,
+    serialize_inline_formats,
+)
 from src.documents.models import (
     Document,
     DocumentVersion,
@@ -58,13 +64,6 @@ from src.documents.models import (
     ParagraphFormat,
     VersionParagraph,
 )
-from src.documents.inline_formats import (
-    InlineFormatMark,
-    InlineFormatRange,
-    normalize_inline_formats,
-    serialize_inline_formats,
-)
-from src.documents.models import Document, Paragraph, ParagraphFormat
 from src.documents.service import DocumentService
 from src.iam import AccessService, AuthService, Role, UserView
 
@@ -381,6 +380,10 @@ class VersionParagraphResponse(BaseModel):
     position: int = Field(ge=0)
     content: str
     format_type: Literal["normal", "h1", "bullet", "ordered", "quote"]
+    inline_formats: list[InlineFormatRangePayload] = Field(
+        default_factory=list,
+        description="Діапазони жирного й курсиву в plain-text вмісті.",
+    )
 
 
 class DocumentVersionResponse(DocumentVersionSummaryResponse):
@@ -526,6 +529,7 @@ def version_paragraph_response(
         position=paragraph.position,
         content=paragraph.content,
         format_type=paragraph.format_type.value,
+        inline_formats=serialize_inline_formats(paragraph.inline_formats),
     )
 
 

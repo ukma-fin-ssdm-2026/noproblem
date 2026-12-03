@@ -318,6 +318,7 @@ class InMemoryVersionRepository:
                     position=paragraph.position,
                     content=paragraph.content,
                     format_type=paragraph.format_type,
+                    inline_formats=paragraph.inline_formats,
                 )
                 for paragraph in store.paragraphs.get(document_id, [])
             )
@@ -339,6 +340,7 @@ class InMemoryVersionRepository:
                         position=paragraph.position,
                         content=paragraph.content,
                         format_type=paragraph.format_type,
+                        inline_formats=paragraph.inline_formats,
                     )
                 )
                 next_paragraph_id += 1

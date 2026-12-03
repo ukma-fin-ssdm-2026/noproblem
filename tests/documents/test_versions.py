@@ -460,7 +460,12 @@ def test_document_service_restores_version_and_preserves_history(
         )
     document_id = module.service.create(AUTHOR, "restore", "Текст").document.id
     paragraph = module.service.add_paragraph(
-        AUTHOR, document_id, "Початковий", None, ParagraphFormat.H1
+        AUTHOR,
+        document_id,
+        "Початковий",
+        None,
+        ParagraphFormat.H1,
+        (InlineFormatRange(0, 5, InlineFormatMark.BOLD),),
     )
     initial = module.service.list_versions(
         AUTHOR, document_id, limit=10, offset=0
@@ -474,6 +479,7 @@ def test_document_service_restores_version_and_preserves_history(
         content="Поточний",
         position=None,
         format_type=ParagraphFormat.BULLET,
+        inline_formats=(InlineFormatRange(0, 4, InlineFormatMark.ITALIC),),
     )
     before_restore = module.service.list_versions(
         AUTHOR, document_id, limit=10, offset=0
@@ -514,6 +520,9 @@ def test_document_service_restores_version_and_preserves_history(
     assert [(item.content, item.format_type) for item in paragraphs] == [
         ("Початковий", ParagraphFormat.H1)
     ]
+    assert paragraphs[0].inline_formats == (
+        InlineFormatRange(0, 5, InlineFormatMark.BOLD),
+    )
     assert restored.paragraphs == initial.paragraphs
 
     history = module.service.list_versions(
@@ -524,6 +533,9 @@ def test_document_service_restores_version_and_preserves_history(
     assert [item.content for item in history.items[1].paragraphs] == [
         "Поточний"
     ]
+    assert history.items[1].paragraphs[0].inline_formats == (
+        InlineFormatRange(0, 4, InlineFormatMark.ITALIC),
+    )
     assert history.items[1].author_id == AUTHOR
     assert history.items[1].created_at == env.clock.now()
     assert events.calls == [(document_id, "paragraphs", AUTHOR)]

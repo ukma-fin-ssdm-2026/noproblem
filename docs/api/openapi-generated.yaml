@@ -3455,6 +3455,12 @@ components:
           - ordered
           - quote
           title: Format Type
+        inline_formats:
+          items:
+            $ref: '#/components/schemas/InlineFormatRangePayload'
+          type: array
+          title: Inline Formats
+          description: Діапазони жирного й курсиву в plain-text вмісті.
       type: object
       required:
       - position

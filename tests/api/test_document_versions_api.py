@@ -83,6 +83,7 @@ def test_list_and_preview_document_versions(
             "position": 0,
             "content": "Третя версія",
             "format_type": "h1",
+            "inline_formats": [],
         }
     ]
     assert client.get(versions_url, headers=guest).status_code == 200
