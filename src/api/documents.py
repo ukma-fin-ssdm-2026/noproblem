@@ -309,9 +309,15 @@ class DocumentVersionResponse(DocumentVersionSummaryResponse):
 class DocumentVersionRestoreResponse(BaseModel):
     """Результат відновлення знімка."""
 
-    restored_from_version_id: int
-    new_version_id: int
-    created_at: datetime
+    restored_from_version_id: int = Field(
+        description="Ідентифікатор версії, з якої відновлено документ."
+    )
+    new_version_id: int = Field(
+        description="Ідентифікатор нового знімка після відновлення."
+    )
+    created_at: datetime = Field(
+        description="Час створення нового знімка після відновлення."
+    )
 
 
 COMMON_ERROR_RESPONSES = {
@@ -330,6 +336,23 @@ RESOURCE_ERROR_RESPONSES = {
         "content": {
             "application/json": {
                 "example": {"detail": "Документ не знайдено."}
+            }
+        },
+    },
+}
+
+VERSION_ERROR_RESPONSES = {
+    **COMMON_ERROR_RESPONSES,
+    status.HTTP_404_NOT_FOUND: {
+        "model": ApiError,
+        "description": (
+            "Активний документ або версію цього документа не знайдено."
+        ),
+        "content": {
+            "application/json": {
+                "example": {
+                    "detail": "Версію з id=2 не знайдено в документі 1."
+                }
             }
         },
     },
@@ -700,12 +723,13 @@ def read_document(
     summary="Отримати історію версій документа",
     description=(
         "Повертає сторінку знімків активного документа, від найновішого "
-        "до найстарішого. Перегляд доступний користувачам із правом VIEW."
+        "до найстарішого. Перегляд доступний усім учасникам документа з "
+        "правом VIEW."
     ),
     response_description="Метадані версій та пагінація.",
     responses={
         status.HTTP_200_OK: {"description": "Історію версій отримано."},
-        **RESOURCE_ERROR_RESPONSES,
+        **VERSION_ERROR_RESPONSES,
     },
 )
 def list_document_versions(
@@ -743,13 +767,13 @@ def list_document_versions(
     response_model=DocumentVersionResponse,
     summary="Переглянути версію документа",
     description=(
-        "Повертає повний вміст вибраного знімка для попереднього перегляду. "
-        "Версія має належати вказаному активному документу."
+        "Повертає повний вміст вибраного знімка лише для читання. Версія "
+        "має належати вказаному активному документу; потрібне право VIEW."
     ),
     response_description="Метадані й абзаци знімка.",
     responses={
         status.HTTP_200_OK: {"description": "Версію отримано."},
-        **RESOURCE_ERROR_RESPONSES,
+        **VERSION_ERROR_RESPONSES,
     },
 )
 def read_document_version(
@@ -775,9 +799,13 @@ def read_document_version(
     response_model=DocumentVersionRestoreResponse,
     summary="Відновити версію документа",
     description=(
-        "Замінює вміст активного документа вибраним знімком. Доступно "
-        "користувачам із правом EDIT; відновлення атомарне й відхиляється, "
-        "якщо документ має активні блокування абзаців."
+        "Замінює абзаци активного документа вибраним знімком. Доступно "
+        "власнику й редакторам із правом EDIT. Операція атомарна: перед "
+        "заміною створюється знімок поточного стану, після заміни — новий "
+        "знімок відновленого стану. Поки триває відновлення, нові "
+        "блокування й зміни абзаців не приймаються. Якщо документ уже має "
+        "активне блокування або зміну, повертається 409 без зміни документа "
+        "чи історії."
     ),
     response_description="Ідентифікатори джерельної та створеної версії.",
     responses={
@@ -785,10 +813,10 @@ def read_document_version(
         status.HTTP_409_CONFLICT: {
             "model": ApiError,
             "description": (
-                "Відновлення відхилено, бо документ зараз редагується."
+                "Документ редагується або має блокування; змін не застосовано."
             ),
         },
-        **RESOURCE_ERROR_RESPONSES,
+        **VERSION_ERROR_RESPONSES,
     },
 )
 def restore_document_version(

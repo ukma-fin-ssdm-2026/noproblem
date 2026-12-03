@@ -6,8 +6,10 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
+import psycopg
 import pytest
 
+from src.documents import adapters as document_adapters
 from src.collab.locks import LockManager
 from src.documents.adapters import (
     InMemoryDocumentRepository,
@@ -27,6 +29,7 @@ from src.documents.postgres import (
     PostgresVersionRepository,
 )
 from src.documents.errors import (
+    DocumentLockedError,
     DocumentNotFoundError,
     DocumentVersionNotFoundError,
 )
@@ -38,6 +41,14 @@ AUTHOR = UUID("00000000-0000-0000-0000-000000000001")
 OTHER_AUTHOR = UUID("00000000-0000-0000-0000-000000000002")
 THIRD_AUTHOR = UUID("00000000-0000-0000-0000-000000000003")
 SNAPSHOT = (VersionParagraph(position=0, content="Перший"),)
+
+
+class RecordingDocumentEvents:
+    def __init__(self) -> None:
+        self.calls: list[tuple[int, str, UUID]] = []
+
+    def changed(self, document_id: int, kind: str, author_id: UUID) -> None:
+        self.calls.append((document_id, kind, author_id))
 
 
 @pytest.fixture(params=["memory", "postgres"])
@@ -252,6 +263,87 @@ def test_version_repository_restores_paragraphs_atomically(
     assert documents.get(document_id).updated_at == NOW + timedelta(minutes=1)
 
 
+def test_version_repository_rejects_missing_or_foreign_version_without_changes(
+    version_repository,
+) -> None:
+    document_id, documents, paragraphs, versions = version_repository
+    other_document_id = documents.create(
+        OTHER_AUTHOR, "other-restore", "Інший", NOW
+    ).document.id
+    paragraphs.insert(document_id, None, "Поточний", ParagraphFormat.BULLET)
+    foreign_version = versions.add(
+        DocumentVersion(
+            id=0,
+            document_id=other_document_id,
+            author_id=OTHER_AUTHOR,
+            created_at=NOW,
+            paragraphs=SNAPSHOT,
+        )
+    )
+    before_paragraphs = paragraphs.list_for_document(document_id)
+    before_history = versions.list(document_id, limit=10, offset=0)
+    before_updated_at = documents.get(document_id).updated_at
+
+    for version_id in (foreign_version.id, foreign_version.id + 100):
+        with pytest.raises(DocumentVersionNotFoundError):
+            versions.restore(
+                document_id, version_id, AUTHOR, NOW + timedelta(minutes=1)
+            )
+
+        assert paragraphs.list_for_document(document_id) == before_paragraphs
+        assert versions.list(document_id, limit=10, offset=0) == before_history
+        assert documents.get(document_id).updated_at == before_updated_at
+
+
+def test_in_memory_restore_keeps_state_if_staging_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = InMemoryDocumentStore()
+    documents = InMemoryDocumentRepository(store)
+    paragraphs = InMemoryParagraphRepository(store)
+    versions = InMemoryVersionRepository(store)
+    document_id = documents.create(
+        AUTHOR, "restore-failure", "Текст", NOW
+    ).document.id
+    paragraphs.insert(document_id, None, "Поточний", ParagraphFormat.BULLET)
+    target = versions.add(
+        DocumentVersion(
+            id=0,
+            document_id=document_id,
+            author_id=AUTHOR,
+            created_at=NOW,
+            paragraphs=(
+                VersionParagraph(
+                    position=0,
+                    content="Перший",
+                    format_type=ParagraphFormat.H1,
+                ),
+                VersionParagraph(
+                    position=1,
+                    content="Другий",
+                    format_type=ParagraphFormat.QUOTE,
+                ),
+            ),
+        )
+    )
+    before_paragraphs = paragraphs.list_for_document(document_id)
+    before_history = versions.list(document_id, limit=10, offset=0)
+    before_updated_at = documents.get(document_id).updated_at
+
+    def fail_replace(*_args, **_kwargs):
+        raise RuntimeError("injected staging failure")
+
+    monkeypatch.setattr(document_adapters, "replace", fail_replace)
+    with pytest.raises(RuntimeError, match="injected staging failure"):
+        versions.restore(
+            document_id, target.id, OTHER_AUTHOR, NOW + timedelta(minutes=1)
+        )
+
+    assert paragraphs.list_for_document(document_id) == before_paragraphs
+    assert versions.list(document_id, limit=10, offset=0) == before_history
+    assert documents.get(document_id).updated_at == before_updated_at
+
+
 def test_document_service_snapshots_paragraph_edits(
     env: IamTestEnv,
 ) -> None:
@@ -301,10 +393,24 @@ def test_document_service_snapshots_paragraph_edits(
         )
 
 
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
 def test_document_service_restores_version_and_preserves_history(
-    env: IamTestEnv,
+    env: IamTestEnv, request: pytest.FixtureRequest, backend: str
 ) -> None:
-    module = build_documents(env.access, clock=env.clock, locks=LockManager())
+    locks = LockManager()
+    events = RecordingDocumentEvents()
+    if backend == "postgres":
+        module = build_documents(
+            env.access,
+            clock=env.clock,
+            pool=request.getfixturevalue("pg_pool"),
+            locks=locks,
+            events=events,
+        )
+    else:
+        module = build_documents(
+            env.access, clock=env.clock, locks=locks, events=events
+        )
     document_id = module.service.create(AUTHOR, "restore", "Текст").document.id
     paragraph = module.service.add_paragraph(
         AUTHOR, document_id, "Початковий", None, ParagraphFormat.H1
@@ -313,7 +419,7 @@ def test_document_service_restores_version_and_preserves_history(
         AUTHOR, document_id, limit=10, offset=0
     ).items[0]
 
-    env.clock.advance(minutes=5)
+    env.clock.advance(minutes=1)
     module.service.update_paragraph(
         AUTHOR,
         document_id,
@@ -325,19 +431,36 @@ def test_document_service_restores_version_and_preserves_history(
     before_restore = module.service.list_versions(
         AUTHOR, document_id, limit=10, offset=0
     )
-    assert before_restore.total == 2
+    assert before_restore.total == 1
+    events.calls.clear()
+
+    with pytest.raises(AccessDeniedError):
+        module.service.restore_version(THIRD_AUTHOR, document_id, initial.id)
 
     with pytest.raises(DocumentVersionNotFoundError):
         module.service.restore_version(AUTHOR, document_id, initial.id + 100)
     assert (
-        module.service.list_versions(
-            AUTHOR, document_id, limit=10, offset=0
-        ).total
-        == before_restore.total
+        module.service.list_versions(AUTHOR, document_id, limit=10, offset=0)
+        == before_restore
     )
-    assert module.service.list_paragraphs(AUTHOR, document_id)[0].content == (
-        "Поточний"
+    assert [
+        (item.content, item.format_type)
+        for item in module.service.list_paragraphs(AUTHOR, document_id)
+    ] == [("Поточний", ParagraphFormat.BULLET)]
+
+    assert locks.acquire(document_id, paragraph.id, OTHER_AUTHOR)
+    with pytest.raises(DocumentLockedError):
+        module.service.restore_version(AUTHOR, document_id, initial.id)
+    assert (
+        module.service.list_versions(AUTHOR, document_id, limit=10, offset=0)
+        == before_restore
     )
+    assert [
+        (item.content, item.format_type)
+        for item in module.service.list_paragraphs(AUTHOR, document_id)
+    ] == [("Поточний", ParagraphFormat.BULLET)]
+    assert events.calls == []
+    assert locks.release(document_id, paragraph.id, OTHER_AUTHOR)
 
     restored = module.service.restore_version(AUTHOR, document_id, initial.id)
     paragraphs = module.service.list_paragraphs(AUTHOR, document_id)
@@ -349,11 +472,82 @@ def test_document_service_restores_version_and_preserves_history(
     history = module.service.list_versions(
         AUTHOR, document_id, limit=10, offset=0
     )
-    assert history.total == 4
+    assert history.total == 3
     assert history.items[0].id == restored.id
     assert [item.content for item in history.items[1].paragraphs] == [
         "Поточний"
     ]
+    assert history.items[1].author_id == AUTHOR
+    assert history.items[1].created_at == env.clock.now()
+    assert events.calls == [(document_id, "paragraphs", AUTHOR)]
+
+
+def test_postgres_version_restore_rolls_back_on_paragraph_failure(
+    env: IamTestEnv, pg_pool
+) -> None:
+    module = build_documents(env.access, clock=env.clock, pool=pg_pool)
+    document_id = module.service.create(
+        AUTHOR, "restore-rollback", "Текст"
+    ).document.id
+    module.service.add_paragraph(
+        AUTHOR, document_id, "Поточний", None, ParagraphFormat.BULLET
+    )
+    target = module.versions.add(
+        DocumentVersion(
+            id=0,
+            document_id=document_id,
+            author_id=AUTHOR,
+            created_at=env.clock.now() + timedelta(minutes=1),
+            paragraphs=(
+                VersionParagraph(
+                    position=0,
+                    content="Цільовий",
+                    format_type=ParagraphFormat.H1,
+                ),
+            ),
+        )
+    )
+    before_paragraphs = module.paragraphs.list_for_document(document_id)
+    before_history = module.versions.list(document_id, limit=10, offset=0)
+    before_updated_at = module.documents.get(document_id).updated_at
+
+    with pg_pool.connection() as conn:
+        conn.execute("""
+            CREATE OR REPLACE FUNCTION test_fail_paragraph_insert()
+            RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'injected restore failure';
+            END;
+            $$
+            """)
+        conn.execute("""
+            CREATE TRIGGER test_fail_paragraph_insert
+            BEFORE INSERT ON paragraphs
+            FOR EACH ROW EXECUTE FUNCTION test_fail_paragraph_insert()
+            """)
+
+    try:
+        with pytest.raises(psycopg.errors.RaiseException):
+            module.versions.restore(
+                document_id,
+                target.id,
+                OTHER_AUTHOR,
+                env.clock.now() + timedelta(minutes=2),
+            )
+    finally:
+        with pg_pool.connection() as conn:
+            conn.execute(
+                "DROP TRIGGER test_fail_paragraph_insert ON paragraphs"
+            )
+            conn.execute("DROP FUNCTION test_fail_paragraph_insert()")
+
+    assert (
+        module.paragraphs.list_for_document(document_id) == before_paragraphs
+    )
+    assert (
+        module.versions.list(document_id, limit=10, offset=0) == before_history
+    )
+    assert module.documents.get(document_id).updated_at == before_updated_at
 
 
 def test_document_service_snapshots_multi_paragraph_moves_and_deletes(

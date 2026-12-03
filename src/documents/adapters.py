@@ -311,33 +311,40 @@ class InMemoryVersionRepository:
                 created_at=now,
                 paragraphs=current,
             )
-            store.next_version_id += 1
-            store.versions.setdefault(document_id, []).append(before)
 
             restored_paragraphs = []
+            next_paragraph_id = store.next_paragraph_id
             for paragraph in target.paragraphs:
                 restored_paragraphs.append(
                     Paragraph(
-                        id=store.next_paragraph_id,
+                        id=next_paragraph_id,
                         document_id=document_id,
                         position=paragraph.position,
                         content=paragraph.content,
                         format_type=paragraph.format_type,
                     )
                 )
-                store.next_paragraph_id += 1
-            store.paragraphs[document_id] = restored_paragraphs
-            store.documents[document_id] = replace(document, updated_at=now)
+                next_paragraph_id += 1
 
             restored = DocumentVersion(
-                id=store.next_version_id,
+                id=store.next_version_id + 1,
                 document_id=document_id,
                 author_id=author_id,
                 created_at=now,
                 paragraphs=tuple(target.paragraphs),
             )
-            store.next_version_id += 1
-            store.versions[document_id].append(restored)
+            updated_document = replace(document, updated_at=now)
+            updated_versions = [
+                *store.versions.get(document_id, []),
+                before,
+                restored,
+            ]
+
+            store.paragraphs[document_id] = restored_paragraphs
+            store.documents[document_id] = updated_document
+            store.versions[document_id] = updated_versions
+            store.next_paragraph_id = next_paragraph_id
+            store.next_version_id += 2
             return restored
 
     def add(self, version: DocumentVersion) -> DocumentVersion:
