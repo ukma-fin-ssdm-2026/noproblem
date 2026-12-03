@@ -211,6 +211,14 @@ test("toolbar buttons are disabled while a format update is pending", () => {
 test("pending local text is protected from remote paragraph refreshes", () => {
   assert.equal(
     shouldPreserveParagraphContent({
+      isFocused: true,
+      hasLocalLock: false,
+      hasPendingSave: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldPreserveParagraphContent({
       isFocused: false,
       hasLocalLock: false,
       hasPendingSave: true,
