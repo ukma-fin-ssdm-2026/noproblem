@@ -1,9 +1,16 @@
 export class ParagraphLocks {
-  constructor({ root, getCanEdit, getClient, getPresenceName }) {
+  constructor({
+    root,
+    getCanEdit,
+    getClient,
+    getPresenceName,
+    getIsBusy = () => false,
+  }) {
     this.root = root;
     this.getCanEdit = getCanEdit;
     this.getClient = getClient;
     this.getPresenceName = getPresenceName;
+    this.getIsBusy = getIsBusy;
     this.online = false;
     this.locks = new Map();
     this.localGrants = new Set();
@@ -167,6 +174,18 @@ export class ParagraphLocks {
     return this.online && this.localGrants.has(paragraphId);
   }
 
+  isLockedByOther(paragraphId) {
+    if (!this.online) {
+      return false;
+    }
+    const holder = this.locks.get(paragraphId);
+    return (
+      this.unknownLocks.has(paragraphId) ||
+      this.restConflicts.has(paragraphId) ||
+      (typeof holder === "string" && holder !== this.getClient()?.userId)
+    );
+  }
+
   applyAll() {
     this.root.querySelectorAll(".document-paragraph[data-paragraph-id]").forEach((article) => {
       this.applyParagraph(Number(article.dataset.paragraphId));
@@ -231,6 +250,7 @@ export class ParagraphLocks {
     if (textarea) {
       textarea.readOnly =
         !this.getCanEdit() ||
+        this.getIsBusy(paragraphId) ||
         locked ||
         this.forbidden.has(paragraphId) ||
         waitingForGrant;

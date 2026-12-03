@@ -2832,7 +2832,8 @@ components:
             - quote
           - type: 'null'
           title: Format Type
-          description: Новий тип абзацу; null або пропуск залишає тип без змін.
+          description: Новий тип абзацу; якщо поле пропущене, тип залишається без
+            змін.
       type: object
       title: ParagraphUpdate
       description: Поля для зміни вмісту та/або позиції абзацу.

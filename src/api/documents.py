@@ -180,9 +180,20 @@ class ParagraphUpdate(BaseModel):
     ) = Field(
         default=None,
         description=(
-            "Новий тип абзацу; null або пропуск залишає тип без змін."
+            "Новий тип абзацу; якщо поле пропущене, тип залишається без змін."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_null_format_type(cls, values: object) -> object:
+        if (
+            isinstance(values, dict)
+            and "format_type" in values
+            and values["format_type"] is None
+        ):
+            raise ValueError("format_type не може бути null.")
+        return values
 
     @model_validator(mode="after")
     def require_an_update(self) -> "ParagraphUpdate":

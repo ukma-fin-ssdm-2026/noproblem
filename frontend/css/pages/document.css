@@ -894,7 +894,7 @@
 }
 
 .document-paragraph--quote {
-  margin-left: var(--space-5);
+  margin-left: max(20px, 1.25rem);
   padding-left: var(--space-4);
   border-left: var(--border-width) solid var(--color-action-primary);
   border-radius: var(--radius-control) 0 0 var(--radius-control);

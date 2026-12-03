@@ -68,7 +68,10 @@ def test_search_returns_matching_document_title_and_paragraph(
     document_id = create_document(client, user, "Project notes")
     paragraph_response = client.post(
         paragraphs_url(document_id),
-        json={"content": "The quarterly launch is next week."},
+        json={
+            "content": "The quarterly launch is next week.",
+            "format_type": "h1",
+        },
         headers=user,
     )
     assert paragraph_response.status_code == 201
