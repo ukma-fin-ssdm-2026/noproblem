@@ -338,7 +338,7 @@ class AccessRequestStatus(str, Enum):
 
 @dataclass(frozen=True)
 class AccessRequest:
-    """Запит користувача на доступ або майбутню зміну ролі."""
+    """Запит користувача на доступ або зміну ролі."""
 
     id: UUID
     document_id: int

@@ -1406,9 +1406,10 @@ paths:
     post:
       tags:
       - access
-      summary: Надіслати запит на доступ
-      description: Надсилає власнику запит на доступ до документа з обмеженим режимом
-        (FR-046, FR-047). Поки запит очікує, повторне надсилання повертає 409 (FR-051).
+      summary: Надіслати запит на доступ або роль Editor
+      description: Без тіла надсилає запит на доступ (FR-046, FR-047). Гість може
+        передати {"request_type":"role"}, щоб запитати роль Editor (FR-053–FR-056).
+        Поки запит того самого типу очікує, повторне надсилання повертає 409 (FR-051).
       operationId: request_document_access_api_v1_documents__document_id__access_requests_post
       security:
       - HTTPBearer: []
@@ -1422,6 +1423,14 @@ paths:
           description: Додатний ідентифікатор документа.
           title: Document Id
         description: Додатний ідентифікатор документа.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/AccessRequestPayload'
+              - type: 'null'
+              title: Payload
       responses:
         '201':
           description: Successful Response
@@ -1465,7 +1474,8 @@ paths:
       tags:
       - access
       summary: Очікувані запити на доступ
-      description: Повертає запити, що очікують розгляду. Лише для Owner.
+      description: Повертає запити, що очікують розгляду, з ім’ям та email автора.
+        Лише для Owner.
       operationId: list_access_requests_api_v1_documents__document_id__access_requests_get
       security:
       - HTTPBearer: []
@@ -1485,7 +1495,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccessRequestsResponse'
+                $ref: '#/components/schemas/OwnerAccessRequestsResponse'
         '401':
           description: 'Не автентифіковано: відсутній або недійсний токен.'
           content:
@@ -1557,9 +1567,9 @@ paths:
     post:
       tags:
       - access
-      summary: Підтвердити запит на доступ
-      description: Підтверджує запит, надаючи користувачу роль Guest (FR-049). Лише
-        для Owner.
+      summary: Підтвердити запит на доступ або роль
+      description: Підтверджує запит на доступ із наданням ролі Guest або запит ролі
+        з наданням Editor (FR-049, FR-056). Лише для Owner.
       operationId: approve_access_request_api_v1_documents__document_id__access_requests__request_id__approve_post
       security:
       - HTTPBearer: []
@@ -1608,7 +1618,7 @@ paths:
           content:
             application/json:
               example:
-                detail: Запит на доступ не знайдено.
+                detail: Запит на доступ або роль не знайдено.
               schema:
                 $ref: '#/components/schemas/ApiError'
         '409':
@@ -1631,7 +1641,7 @@ paths:
     post:
       tags:
       - access
-      summary: Відхилити запит на доступ
+      summary: Відхилити запит на доступ або роль
       description: Відхиляє запит, не надаючи доступу. Статус буде доступний користувачу
         в його списку запитів (FR-050). Лише для Owner.
       operationId: reject_access_request_api_v1_documents__document_id__access_requests__request_id__reject_post
@@ -1682,7 +1692,7 @@ paths:
           content:
             application/json:
               example:
-                detail: Запит на доступ не знайдено.
+                detail: Запит на доступ або роль не знайдено.
               schema:
                 $ref: '#/components/schemas/ApiError'
         '409':
@@ -2477,6 +2487,17 @@ components:
       - mode
       title: AccessModeResponse
       description: Поточний режим доступу документа.
+    AccessRequestPayload:
+      properties:
+        request_type:
+          type: string
+          const: role
+          title: Request Type
+      type: object
+      required:
+      - request_type
+      title: AccessRequestPayload
+      description: Тип запиту, якщо запитується роль Editor.
     AccessRequestResponse:
       properties:
         id:
@@ -3040,6 +3061,69 @@ components:
       - members
       title: MembersResponse
       description: Усі учасники документа, включно з власником.
+    OwnerAccessRequestResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        document_id:
+          type: integer
+          title: Document Id
+        requester_id:
+          type: string
+          format: uuid
+          title: Requester Id
+        request_type:
+          $ref: '#/components/schemas/AccessRequestType'
+        requested_role:
+          anyOf:
+          - $ref: '#/components/schemas/Role'
+          - type: 'null'
+        status:
+          $ref: '#/components/schemas/AccessRequestStatus'
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        resolved_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Resolved At
+        requester_name:
+          type: string
+          title: Requester Name
+        requester_email:
+          type: string
+          title: Requester Email
+      type: object
+      required:
+      - id
+      - document_id
+      - requester_id
+      - request_type
+      - requested_role
+      - status
+      - created_at
+      - resolved_at
+      - requester_name
+      - requester_email
+      title: OwnerAccessRequestResponse
+      description: Запит на доступ із контактними даними автора; лише для Owner.
+    OwnerAccessRequestsResponse:
+      properties:
+        requests:
+          items:
+            $ref: '#/components/schemas/OwnerAccessRequestResponse'
+          type: array
+          title: Requests
+      type: object
+      required:
+      - requests
+      title: OwnerAccessRequestsResponse
+      description: Список очікуваних запитів із даними авторів; лише для Owner.
     PaginationInfo:
       properties:
         limit:

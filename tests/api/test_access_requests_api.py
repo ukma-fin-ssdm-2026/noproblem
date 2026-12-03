@@ -29,6 +29,7 @@ def test_access_denial_request_approval_grants_guest(
     request = submitted.json()
     assert request["status"] == "pending"
     assert request["request_type"] == "access"
+    assert "requester_name" not in request
 
     duplicate = client.post(f"{url}/requests", headers=requester)
     assert duplicate.status_code == 409
@@ -38,6 +39,11 @@ def test_access_denial_request_approval_grants_guest(
     assert [item["id"] for item in pending.json()["requests"]] == [
         request["id"]
     ]
+    assert pending.json()["requests"][0]["requester_name"] == "Запитувач"
+    assert (
+        pending.json()["requests"][0]["requester_email"]
+        == "requester@example.com"
+    )
 
     approved = client.post(
         f"{url}/requests/{request['id']}/approve", headers=owner
@@ -59,7 +65,9 @@ def test_access_denial_request_approval_grants_guest(
     )
     assert second_approval.status_code == 409
     own_requests = client.get(f"{url}/requests/mine", headers=requester)
-    assert own_requests.json()["requests"][0]["status"] == "approved"
+    own_request = own_requests.json()["requests"][0]
+    assert own_request["status"] == "approved"
+    assert "requester_name" not in own_request
 
 
 def test_rejection_keeps_access_denied_and_allows_later_request(
@@ -91,6 +99,79 @@ def test_rejection_keeps_access_denied_and_allows_later_request(
         f"{url}/requests/{request_id}/approve", headers=owner
     )
     assert cannot_approve_rejected.status_code == 409
+
+
+def test_guest_can_request_editor_role_and_owner_can_approve(
+    client: TestClient,
+) -> None:
+    owner = sign_up(client, "owner@example.com", "Власник")
+    guest = sign_up(client, "guest@example.com", "Гість")
+    document_id = create_document(client, owner, "Документ")
+    url = access_url(document_id)
+    invited = client.put(
+        url,
+        json={"email": "guest@example.com", "role": "guest"},
+        headers=owner,
+    )
+    assert invited.status_code == 200
+
+    submitted = client.post(
+        f"{url}/requests",
+        json={"request_type": "role"},
+        headers=guest,
+    )
+    assert submitted.status_code == 201
+    assert submitted.json()["request_type"] == "role"
+    assert submitted.json()["requested_role"] == "editor"
+    assert submitted.json()["status"] == "pending"
+
+    duplicate = client.post(
+        f"{url}/requests",
+        json={"request_type": "role"},
+        headers=guest,
+    )
+    assert duplicate.status_code == 409
+
+    approved = client.post(
+        f"{url}/requests/{submitted.json()['id']}/approve",
+        headers=owner,
+    )
+    assert approved.status_code == 200
+    members = client.get(url, headers=owner).json()["members"]
+    guest_member = next(
+        member for member in members if member["email"] == "guest@example.com"
+    )
+    assert guest_member["role"] == "editor"
+
+
+def test_only_guest_can_request_editor_role(client: TestClient) -> None:
+    owner = sign_up(client, "owner@example.com", "Власник")
+    editor = sign_up(client, "editor@example.com", "Редактор")
+    stranger = sign_up(client, "stranger@example.com", "Сторонній")
+    document_id = create_document(client, owner, "Документ")
+    url = access_url(document_id)
+    invited = client.put(
+        url,
+        json={"email": "editor@example.com", "role": "editor"},
+        headers=owner,
+    )
+    assert invited.status_code == 200
+
+    editor_request = client.post(
+        f"{url}/requests",
+        json={"request_type": "role"},
+        headers=editor,
+    )
+    stranger_request = client.post(
+        f"{url}/requests",
+        json={"request_type": "role"},
+        headers=stranger,
+    )
+    assert editor_request.status_code == 409
+    assert stranger_request.status_code == 409
+    assert (
+        client.get(f"{url}/requests", headers=owner).json()["requests"] == []
+    )
 
 
 def test_my_requests_are_scoped_to_the_document(

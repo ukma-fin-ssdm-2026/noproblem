@@ -183,6 +183,8 @@ export async function revokeAccess(documentId, userId) {
  * @property {string} id
  * @property {number} document_id
  * @property {string} requester_id
+ * @property {string} [requester_name]
+ * @property {string} [requester_email]
  * @property {"access"|"role"} request_type
  * @property {"editor"|null} requested_role
  * @property {"pending"|"approved"|"rejected"} status

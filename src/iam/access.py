@@ -193,22 +193,54 @@ class AccessService:
         self, requester_id: UUID, document_id: int
     ) -> AccessRequest:
         """Надсилає власнику запит на доступ у режимі «Обмежений»."""
+        return self._create_access_request(
+            requester_id, document_id, AccessRequestType.ACCESS
+        )
+
+    def request_role(
+        self, requester_id: UUID, document_id: int
+    ) -> AccessRequest:
+        """Гість надсилає власнику запит на роль Editor."""
+        return self._create_access_request(
+            requester_id, document_id, AccessRequestType.ROLE
+        )
+
+    def _create_access_request(
+        self,
+        requester_id: UUID,
+        document_id: int,
+        request_type: AccessRequestType,
+    ) -> AccessRequest:
         if self._documents is None:
             raise RuntimeError("Сховище документів не підключене до IAM.")
         document = self._documents.get(document_id)
         if document is None or document.is_trashed:
             raise AccessDeniedError(suggest_access_request=True)
-        if self._access.get(document_id, requester_id) is not None:
-            raise AccessRequestNotNeededError()
-        if self._ensure_link_guest_access(document, requester_id) is not None:
-            raise AccessRequestNotNeededError()
+        current_access = self._access.get(document_id, requester_id)
+        if request_type is AccessRequestType.ACCESS:
+            if (
+                current_access is not None
+                or self._ensure_link_guest_access(document, requester_id)
+                is not None
+            ):
+                raise AccessRequestNotNeededError()
+        else:
+            if current_access is None:
+                current_access = self._ensure_link_guest_access(
+                    document, requester_id
+                )
+            if current_access is None or current_access.role is not Role.GUEST:
+                raise AccessRequestNotNeededError()
         request = AccessRequest(
             id=uuid4(),
             document_id=document_id,
             requester_id=requester_id,
-            request_type=AccessRequestType.ACCESS,
+            request_type=request_type,
             status=AccessRequestStatus.PENDING,
             created_at=self._clock.now(),
+            requested_role=(
+                Role.EDITOR if request_type is AccessRequestType.ROLE else None
+            ),
         )
         return self._access.create_request(request)
 
@@ -233,7 +265,7 @@ class AccessService:
         *,
         approve: bool,
     ) -> AccessRequest:
-        """Підтверджує або відхиляє запит, лише від імені Owner."""
+        """Підтверджує або відхиляє запит на доступ чи зміну ролі."""
         self.check(owner_id, document_id, Action.MANAGE_ACCESS)
         status = (
             AccessRequestStatus.APPROVED

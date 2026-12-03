@@ -146,6 +146,38 @@ def test_approved_request_notifies_requester(
     assert events.calls == [(document_id, requester_id)]
 
 
+def test_approved_role_request_notifies_requester(
+    client: TestClient, events: RecordingEvents
+) -> None:
+    owner = sign_up(client, "owner@example.com", "Власник")
+    guest = sign_up(client, "guest@example.com", "Гість")
+    document_id = create_document(client, owner, "Приватні нотатки")
+    document_access_url = f"{API}/documents/{document_id}/access"
+    invited = client.put(
+        document_access_url,
+        json={"email": "guest@example.com", "role": "guest"},
+        headers=owner,
+    )
+    assert invited.status_code == 200
+    events.calls.clear()
+    requester_id = UUID(
+        client.get(f"{API}/auth/me", headers=guest).json()["id"]
+    )
+
+    request = client.post(
+        f"{document_access_url}/requests",
+        json={"request_type": "role"},
+        headers=guest,
+    )
+    assert request.status_code == 201
+    approved = client.post(
+        f"{document_access_url}/requests/{request.json()['id']}/approve",
+        headers=owner,
+    )
+    assert approved.status_code == 200
+    assert events.calls == [(document_id, requester_id)]
+
+
 def test_rejected_request_does_not_notify(
     client: TestClient, events: RecordingEvents
 ) -> None:
