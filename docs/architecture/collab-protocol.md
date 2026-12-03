@@ -54,8 +54,8 @@ HTTP-кодами. Як і в REST, для неіснуючого докумен
 | сервер → клієнту| `lock.granted`      | `paragraph_id`                                                       | Абзац твій |
 | сервер → клієнту| `lock.denied`       | `paragraph_id`, `holder` (`user_id` або `null`), `reason`: `locked` / `forbidden` | Абзац редагує інший або в тебе роль Guest |
 | сервер → усім   | `lock.changed`      | `paragraph_id`, `user_id` або `null`                                 | Хтось узяв або відпустив абзац |
-| клієнт → сервер | `paragraph.edit`    | `paragraph_id`, `content`                                            | Повний текст абзацу (не різниця), до 10 000 символів. Лише від власника блокування; не частіше ніж раз на 200 мс |
-| сервер → іншим  | `paragraph.updated` | `paragraph_id`, `content`, `author_id`                               | Розсилка зміни всім, крім з'єднання автора |
+| клієнт → сервер | `paragraph.edit`    | `paragraph_id`, `content`, `inline_formats`                           | Повний plain-text абзац і всі його діапазони форматування; до 10 000 символів. Лише від власника блокування; не частіше ніж раз на 200 мс |
+| сервер → іншим  | `paragraph.updated` | `paragraph_id`, `content`, `inline_formats`, `author_id`              | Розсилка тексту й діапазонів усім, крім з'єднання автора |
 | клієнт → сервер | `lock.release`      | `paragraph_id`                                                       | Закінчила редагувати |
 | сервер → усім   | `presence`          | `user_id`, `name`, `status`: `joined` / `left`                       | Хтось відкрив або закрив документ |
 | сервер → усім   | `document.changed`  | `kind`: `paragraphs` / `title` / `trashed`, `author_id`              | Документ змінено через REST; дані перечитати через REST (розділ 7) |
@@ -70,8 +70,22 @@ HTTP-кодами. Як і в REST, для неіснуючого докумен
 успішного оновлення генерує `document.changed` з `kind: "paragraphs"`.
 Клієнт перечитує абзаци через REST і застосовує спільний рендер типу.
 
+`inline_formats` — масив об'єктів `{"start": 0, "end": 3, "mark": "bold"}`
+або з `mark: "italic"`. Межі `[start, end)` рахуються в Unicode-кодових
+точках у plain-text `content`; дозволені лише `bold` та `italic`. Поле
+`format_type` у цих WebSocket-повідомленнях не передається: блоковий тип
+лишається в REST-шляху `document.changed`.
+
+Перехід на клієнт, що передає `inline_formats`, має відбутися до ввімкнення
+нового форматування для користувачів. Старий `paragraph.edit` без цього
+поля приймається лише для абзацу без збережених діапазонів; інакше сервер
+відповідає `error` з кодом `inline_formats_required` і не транслює текст.
+Так само REST відхиляє зміну тексту вже форматованого абзацу без нового
+`inline_formats` зі статусом `409`, щоб не лишити застарілі межі.
+
 Некоректний JSON, невідомий `type` або поле не того типу дають `error` з
-`invalid_message`; з'єднання при цьому не рветься.
+`invalid_message`; з'єднання при цьому не рветься. Для застарілих діапазонів
+додатково можливий `inline_formats_required`.
 
 `paragraph.updated` не надходить лише тому з'єднанню, з якого прийшла зміна.
 Друга вкладка того самого користувача його отримує.
@@ -104,11 +118,14 @@ HTTP-кодами. Як і в REST, для неіснуючого докумен
    Позначити абзаци з `locks` як зайняті, показати `users`.
 2. Фокус в абзаці → `lock.acquire`. Поки не прийшло `lock.granted`, абзац
    лише для читання. `lock.denied` → показати, хто редагує.
-3. Під час введення → `paragraph.edit` не частіше ніж раз на 200 мс і, як
-   зараз, `PATCH` через `document-save-queue.js`.
+3. Під час введення → `paragraph.edit` із повним `inline_formats` не частіше
+   ніж раз на 200 мс і `PATCH` із тим самим текстом та діапазонами через
+   `document-save-queue.js`. Під час IME-композиції не перебудовувати
+   форматоване накладання; після завершення композиції перерахувати діапазони.
 4. Фокус зник → `lock.release`.
-5. `paragraph.updated` → замінити текст абзацу; `lock.changed` і `presence`
-   → оновити позначки.
+5. `paragraph.updated` → замінити текст і діапазони лише якщо немає локального
+   редагування, активного блокування чи незбережених змін; інакше зберегти
+   локальний стан. `lock.changed` і `presence` → оновити позначки.
 6. `ping` раз на 2 с. Після закриття з кодом, відмінним від
    `4401`/`4403`/`4404`, — перепідключитися (після перезапуску сервера
    блокування скидаються).
@@ -176,7 +193,8 @@ HTTP-кодами. Як і в REST, для неіснуючого докумен
 → {"type": "lock.acquire", "paragraph_id": 7}
 ← {"type": "lock.granted", "paragraph_id": 7}
 ← {"type": "lock.changed", "paragraph_id": 7, "user_id": "a1..."}
-→ {"type": "paragraph.edit", "paragraph_id": 7, "content": "Новий текст"}
+→ {"type": "paragraph.edit", "paragraph_id": 7, "content": "Новий текст",
+   "inline_formats": [{"start": 0, "end": 5, "mark": "bold"}]}
 → {"type": "lock.release", "paragraph_id": 7}
 ← {"type": "lock.changed", "paragraph_id": 7, "user_id": null}
 ```

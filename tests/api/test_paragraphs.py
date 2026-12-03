@@ -135,6 +135,37 @@ def test_create_schema_accepts_valid_format_type(format_type: str) -> None:
 def test_create_schema_defaults_format_type_to_normal() -> None:
     payload = ParagraphCreate(content="Текст")
     assert payload.format_type == "normal"
+    assert payload.inline_formats == []
+
+
+def test_create_schema_accepts_unicode_inline_formats() -> None:
+    payload = ParagraphCreate(
+        content="Кіт 🐈",
+        inline_formats=[{"start": 4, "end": 5, "mark": "bold"}],
+    )
+    assert payload.inline_formats[0].model_dump() == {
+        "start": 4,
+        "end": 5,
+        "mark": "bold",
+    }
+
+
+@pytest.mark.parametrize(
+    "inline_formats",
+    [
+        None,
+        [{"start": True, "end": 1, "mark": "bold"}],
+        [{"start": 0, "end": 1, "mark": "underline"}],
+        [{"start": 1, "end": 1, "mark": "bold"}],
+        [{"start": 0, "end": 2, "mark": "italic"}],
+        [{"start": 0, "end": 1, "mark": "bold", "html": "<b>"}],
+    ],
+)
+def test_create_schema_rejects_invalid_inline_formats(
+    inline_formats: object,
+) -> None:
+    with pytest.raises(ValidationError):
+        ParagraphCreate(content="x", inline_formats=inline_formats)
 
 
 @pytest.mark.parametrize(
@@ -156,6 +187,12 @@ def test_update_accepts_format_as_only_update() -> None:
 def test_update_defaults_format_type_to_unchanged() -> None:
     payload = ParagraphUpdate(content="Новий текст")
     assert payload.format_type is None
+    assert payload.inline_formats is None
+
+
+def test_update_rejects_null_inline_formats() -> None:
+    with pytest.raises(ValidationError):
+        ParagraphUpdate(content="Новий текст", inline_formats=None)
 
 
 @pytest.mark.parametrize(
@@ -198,6 +235,24 @@ def test_create_http_accepts_initial_content_and_format_type(doc: Doc) -> None:
     assert response.json()["format_type"] == "ordered"
     assert doc.listing()[-1]["content"] == "Хвіст списку"
     assert doc.listing()[-1]["format_type"] == "ordered"
+
+
+def test_create_http_persists_inline_formats_as_plain_text(doc: Doc) -> None:
+    content = "<img src=x onerror=alert(1)>"
+    response = doc.client.post(
+        doc.url,
+        json={
+            "content": content,
+            "inline_formats": [{"start": 0, "end": 4, "mark": "bold"}],
+        },
+        headers=doc.who,
+    )
+
+    assert response.status_code == 201
+    assert response.json()["content"] == content
+    assert response.json()["inline_formats"] == [
+        {"start": 0, "end": 4, "mark": "bold"}
+    ]
 
 
 # -- Переміщення та редагування ------------------------------------------
@@ -287,6 +342,64 @@ def test_edit_content_and_format_type_together(doc: Doc) -> None:
     assert response.status_code == 200
     assert response.json()["content"] == "Цитата"
     assert response.json()["format_type"] == "quote"
+
+
+def test_inline_format_only_patch_preserves_content_and_block_type(
+    doc: Doc,
+) -> None:
+    paragraph_url = doc.item("B")
+    styled = doc.client.patch(
+        paragraph_url,
+        json={"inline_formats": [{"start": 0, "end": 1, "mark": "italic"}]},
+        headers=doc.who,
+    )
+
+    assert styled.status_code == 200
+    assert styled.json()["content"] == "B"
+    assert styled.json()["format_type"] == "normal"
+    assert styled.json()["inline_formats"] == [
+        {"start": 0, "end": 1, "mark": "italic"}
+    ]
+
+
+def test_legacy_content_patch_cannot_stale_formatted_ranges(doc: Doc) -> None:
+    paragraph_url = doc.item("B")
+    original = doc.client.patch(
+        paragraph_url,
+        json={"inline_formats": [{"start": 0, "end": 1, "mark": "bold"}]},
+        headers=doc.who,
+    )
+    assert original.status_code == 200
+
+    rejected = doc.client.patch(
+        paragraph_url, json={"content": "Нове"}, headers=doc.who
+    )
+
+    assert rejected.status_code == 409
+    saved = doc.client.get(paragraph_url, headers=doc.who).json()
+    assert saved["content"] == "B"
+    assert saved["inline_formats"] == [{"start": 0, "end": 1, "mark": "bold"}]
+
+
+def test_content_and_inline_formats_patch_together(doc: Doc) -> None:
+    response = doc.client.patch(
+        doc.item("B"),
+        json={
+            "content": "Новий текст 🐈",
+            "inline_formats": [
+                {"start": 0, "end": 5, "mark": "bold"},
+                {"start": 12, "end": 13, "mark": "italic"},
+            ],
+        },
+        headers=doc.who,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["content"] == "Новий текст 🐈"
+    assert response.json()["inline_formats"] == [
+        {"start": 0, "end": 5, "mark": "bold"},
+        {"start": 12, "end": 13, "mark": "italic"},
+    ]
 
 
 @pytest.mark.parametrize(

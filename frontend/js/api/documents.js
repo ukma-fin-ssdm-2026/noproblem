@@ -84,15 +84,25 @@ export function listParagraphs(documentId) {
  * @param {string} content
  * @param {number} [position]
  * @param {"normal"|"h1"|"bullet"|"ordered"|"quote"} [formatType]
+ * @param {Array<{start: number, end: number, mark: "bold"|"italic"}>} [inlineFormats]
  * @returns {Promise<object>}
  */
-export function createParagraph(documentId, content, position, formatType) {
+export function createParagraph(
+  documentId,
+  content,
+  position,
+  formatType,
+  inlineFormats,
+) {
   const body = { content };
   if (formatType !== undefined) {
     body.format_type = formatType;
   }
   if (position !== undefined) {
     body.position = position;
+  }
+  if (inlineFormats !== undefined) {
+    body.inline_formats = inlineFormats;
   }
   return request(`/documents/${documentId}/paragraphs`, {
     method: "POST",
@@ -102,10 +112,10 @@ export function createParagraph(documentId, content, position, formatType) {
 }
 
 /**
- * Updates a paragraph's content and/or zero-based position.
+ * Updates a paragraph's content, position, and/or inline formatting.
  * @param {number} documentId
  * @param {number} paragraphId
- * @param {{content?: string, position?: number}} changes
+ * @param {{content?: string, position?: number, inline_formats?: Array<{start: number, end: number, mark: "bold"|"italic"}>}} changes
  * @returns {Promise<object>}
  */
 export function updateParagraph(documentId, paragraphId, changes) {

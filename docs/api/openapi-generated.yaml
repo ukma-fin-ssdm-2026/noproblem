@@ -2634,6 +2634,33 @@ components:
           title: Detail
       type: object
       title: HTTPValidationError
+    InlineFormatRangePayload:
+      properties:
+        start:
+          type: integer
+          minimum: 0.0
+          title: Start
+          description: Початок діапазону включено.
+        end:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: End
+          description: Кінець діапазону не включено.
+        mark:
+          type: string
+          enum:
+          - bold
+          - italic
+          title: Mark
+          description: Дозволений стиль фрагмента.
+      additionalProperties: false
+      type: object
+      required:
+      - start
+      - end
+      - mark
+      title: InlineFormatRangePayload
+      description: A plain-text formatting range; offsets count Unicode code points.
     LoginRequest:
       properties:
         email:
@@ -2749,6 +2776,12 @@ components:
           title: Format Type
           description: Тип абзацу для блокового форматування.
           default: normal
+        inline_formats:
+          items:
+            $ref: '#/components/schemas/InlineFormatRangePayload'
+          type: array
+          title: Inline Formats
+          description: Діапазони жирного й курсиву; content лишається plain text.
       type: object
       required:
       - content
@@ -2792,6 +2825,12 @@ components:
           title: Format Type
           description: Тип абзацу для блокового форматування.
           default: normal
+        inline_formats:
+          items:
+            $ref: '#/components/schemas/InlineFormatRangePayload'
+          type: array
+          title: Inline Formats
+          description: Діапазони жирного й курсиву; content лишається plain text.
       type: object
       required:
       - id
@@ -2834,6 +2873,15 @@ components:
           title: Format Type
           description: Новий тип абзацу; якщо поле пропущене, тип залишається без
             змін.
+        inline_formats:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/InlineFormatRangePayload'
+            type: array
+          - type: 'null'
+          title: Inline Formats
+          description: Нові діапазони форматування. Якщо поле пропущене, вони лишаються
+            без змін.
       type: object
       title: ParagraphUpdate
       description: Поля для зміни вмісту та/або позиції абзацу.

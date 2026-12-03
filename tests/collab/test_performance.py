@@ -53,6 +53,7 @@ def test_paragraph_edit_reaches_nine_other_editors_under_one_second(
                 "type": "paragraph.edit",
                 "paragraph_id": paragraph_id,
                 "content": "Оновлений текст",
+                "inline_formats": [],
             }
         )
         for socket in sockets[1:]:
@@ -60,6 +61,7 @@ def test_paragraph_edit_reaches_nine_other_editors_under_one_second(
                 "type": "paragraph.updated",
                 "paragraph_id": paragraph_id,
                 "content": "Оновлений текст",
+                "inline_formats": [],
                 "author_id": olena_id,
             }
         elapsed = perf_counter() - started

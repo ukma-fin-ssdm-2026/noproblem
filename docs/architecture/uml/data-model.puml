@@ -64,6 +64,7 @@ entity "Paragraph" as Paragraph {
   position : INT
   content : TEXT <<чутливі>>
   format_type : VARCHAR <<default: normal>>
+  inline_formats : JSONB <<bold/italic діапазони>>
   }
 
 entity "DocumentAccess" as DocumentAccess {
@@ -95,7 +96,7 @@ entity "DocumentVersion" as DocumentVersion {
   --
   document_id : UUID <<FK>>
   author_id : UUID <<FK>>
-  content_snapshot : TEXT <<чутливі>>
+  paragraphs : JSONB <<position, content, format_type, inline_formats>>
   created_at : TIMESTAMP
   }
 
@@ -143,4 +144,4 @@ User ||--o{ EventParticipant : participates
 @enduml
 
 ' Використання ШІ: файл частково змінено за допомогою Copilot SDK у VS Code;
-' зміни перевірено проти data-model.md та міграції 007 під час огляду diff.
+' зміни звірено з data-model.md та міграцією 008.

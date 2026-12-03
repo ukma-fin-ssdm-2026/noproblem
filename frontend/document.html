@@ -131,10 +131,10 @@
               <button class="format-toolbar__button" id="format-h1" type="button" disabled aria-label="Заголовок H1" aria-pressed="false" data-format="h1" title="Заголовок H1">
                 <img src="assets/icon-heading.svg" width="18" height="18" alt="">
               </button>
-              <button class="format-toolbar__button" type="button" disabled aria-label="Жирний" title="Жирний курсив не реалізовано">
+              <button class="format-toolbar__button" id="inline-format-bold" type="button" disabled aria-label="Жирний" aria-pressed="false" data-inline-format="bold" title="Жирний (Ctrl+B)">
                 <img src="assets/icon-bold.svg" width="18" height="18" alt="">
               </button>
-              <button class="format-toolbar__button" type="button" disabled aria-label="Курсив" title="Жирний курсив не реалізовано">
+              <button class="format-toolbar__button" id="inline-format-italic" type="button" disabled aria-label="Курсив" aria-pressed="false" data-inline-format="italic" title="Курсив (Ctrl+I)">
                 <img src="assets/icon-italic.svg" width="18" height="18" alt="">
               </button>
               <span class="format-toolbar__divider" aria-hidden="true"></span>
@@ -148,8 +148,8 @@
                 <img src="assets/icon-quote.svg" width="18" height="18" alt="">
               </button>
             </section>
-            <!-- Використання ШІ: підказку оновлено відповідно до доступного форматування; перевірено переглядом змін. -->
-            <p class="visually-hidden" id="format-help">Панель задає тип усього абзацу. Повторне натискання активного типу повертає звичайний текст.</p>
+            <!-- Використання ШІ: підказку оновлено для блокового й виділеного форматування; перевірено переглядом змін. -->
+            <p class="visually-hidden" id="format-help">Тип абзацу застосовується до всього абзацу. Жирний і курсив застосовуються до виділеного тексту кнопками або Ctrl+B і Ctrl+I.</p>
             <section class="document-paper" aria-label="Вміст документа">
               <div class="document-paper__inner">
                 <label class="visually-hidden" for="document-title">Назва документа</label>
