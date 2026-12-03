@@ -924,7 +924,7 @@
   background: transparent;
   color: transparent;
   -webkit-text-fill-color: transparent;
-  caret-color: var(--color-text-primary);
+  caret-color: transparent;
   font-family: var(--font-family-body);
   font-size: var(--font-size-editor);
   line-height: var(--line-height-editor);
@@ -947,6 +947,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   pointer-events: none;
+  touch-action: pan-y;
   user-select: none;
 }
 
@@ -959,6 +960,14 @@
 .document-paragraph__selection {
   background: var(--color-accent-pressed);
   color: var(--color-text-primary);
+}
+
+.document-paragraph__caret {
+  position: absolute;
+  z-index: 1;
+  width: 0;
+  border-left: 1px solid var(--color-text-primary);
+  pointer-events: none;
 }
 
 .document-paragraph__cursors {
