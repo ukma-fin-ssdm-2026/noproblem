@@ -14,6 +14,7 @@ from src.documents.adapters import (
     InMemoryVersionRepository,
 )
 from src.documents.bootstrap import build_documents
+from src.documents.inline_formats import InlineFormatMark, InlineFormatRange
 from src.documents.models import (
     DocumentVersion,
     ParagraphFormat,
@@ -36,6 +37,7 @@ SNAPSHOT = (
         position=0,
         content="Перший",
         format_type=ParagraphFormat.BULLET,
+        inline_formats=(InlineFormatRange(0, 3, InlineFormatMark.BOLD),),
     ),
 )
 
@@ -203,7 +205,12 @@ def test_document_service_snapshots_paragraph_edits(
     module = build_documents(env.access, clock=env.clock)
     document_id = module.service.create(AUTHOR, "service", "Текст").document.id
     paragraph = module.service.add_paragraph(
-        AUTHOR, document_id, "A", None, ParagraphFormat.H1
+        AUTHOR,
+        document_id,
+        "A",
+        None,
+        ParagraphFormat.H1,
+        (InlineFormatRange(0, 1, InlineFormatMark.BOLD),),
     )
 
     first = module.service.list_versions(
@@ -212,10 +219,18 @@ def test_document_service_snapshots_paragraph_edits(
     assert first.total == 1
     assert [item.content for item in first.items[0].paragraphs] == ["A"]
     assert first.items[0].paragraphs[0].format_type is ParagraphFormat.H1
+    assert first.items[0].paragraphs[0].inline_formats == (
+        InlineFormatRange(0, 1, InlineFormatMark.BOLD),
+    )
 
     env.clock.advance(minutes=4, seconds=59)
     module.service.update_paragraph(
-        AUTHOR, document_id, paragraph.id, content="B", position=None
+        AUTHOR,
+        document_id,
+        paragraph.id,
+        content="B",
+        position=None,
+        inline_formats=(InlineFormatRange(0, 1, InlineFormatMark.BOLD),),
     )
     recent = module.service.list_versions(
         AUTHOR, document_id, limit=10, offset=0
@@ -230,11 +245,17 @@ def test_document_service_snapshots_paragraph_edits(
         content="C",
         position=None,
         format_type=ParagraphFormat.QUOTE,
+        inline_formats=(InlineFormatRange(0, 1, InlineFormatMark.ITALIC),),
     )
     env.access.grant_owner(document_id, OTHER_AUTHOR)
     env.clock.advance(seconds=1)
     module.service.update_paragraph(
-        OTHER_AUTHOR, document_id, paragraph.id, content="D", position=None
+        OTHER_AUTHOR,
+        document_id,
+        paragraph.id,
+        content="D",
+        position=None,
+        inline_formats=(InlineFormatRange(0, 1, InlineFormatMark.ITALIC),),
     )
     versions = module.service.list_versions(
         AUTHOR, document_id, limit=2, offset=0
@@ -242,14 +263,23 @@ def test_document_service_snapshots_paragraph_edits(
     assert versions.total == 3
     assert [item.content for item in versions.items[0].paragraphs] == ["D"]
     assert versions.items[0].paragraphs[0].format_type is ParagraphFormat.QUOTE
+    assert versions.items[0].paragraphs[0].inline_formats == (
+        InlineFormatRange(0, 1, InlineFormatMark.ITALIC),
+    )
     assert [item.content for item in versions.items[1].paragraphs] == ["C"]
     assert versions.items[1].paragraphs[0].format_type is ParagraphFormat.QUOTE
+    assert versions.items[1].paragraphs[0].inline_formats == (
+        InlineFormatRange(0, 1, InlineFormatMark.ITALIC),
+    )
     older = module.service.list_versions(
         AUTHOR, document_id, limit=2, offset=2
     )
     assert older.total == 3
     assert [item.content for item in older.items[0].paragraphs] == ["A"]
     assert older.items[0].paragraphs[0].format_type is ParagraphFormat.H1
+    assert older.items[0].paragraphs[0].inline_formats == (
+        InlineFormatRange(0, 1, InlineFormatMark.BOLD),
+    )
 
     with pytest.raises(AccessDeniedError):
         module.service.list_versions(

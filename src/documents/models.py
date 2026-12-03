@@ -15,6 +15,8 @@ from enum import Enum
 from typing import Generic, TypeVar
 from uuid import UUID
 
+from src.documents.inline_formats import InlineFormatRange
+
 T = TypeVar("T")
 
 
@@ -69,6 +71,7 @@ class Paragraph:
     position: int
     content: str
     format_type: ParagraphFormat = ParagraphFormat.NORMAL
+    inline_formats: tuple[InlineFormatRange, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -78,6 +81,7 @@ class VersionParagraph:
     position: int
     content: str
     format_type: ParagraphFormat = ParagraphFormat.NORMAL
+    inline_formats: tuple[InlineFormatRange, ...] = ()
 
 
 @dataclass(frozen=True)

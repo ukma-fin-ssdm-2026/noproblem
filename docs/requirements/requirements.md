@@ -174,5 +174,3 @@
 
 *PS: FR part of the document was created with Claude's and Copilot's assistance and reviewed by Kozynska Anastasia. Document was created with ChatGPT's and Gemini's assistance and reviewed by Karnaukh Daria. Document was reviewed by Olha Marushchenko*
 
-Використання ШІ: формулювання FR-034 уточнено на основі рішення користувача та звірено з чинною логікою і тестом перемикання H1.
-

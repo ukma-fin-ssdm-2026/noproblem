@@ -28,7 +28,12 @@ from src.collab.connections import (
     send,
 )
 from src.collab.locks import LockManager
-from src.documents.errors import DocumentNotFoundError
+from src.documents.errors import DocumentNotFoundError, ParagraphNotFoundError
+from src.documents.inline_formats import (
+    normalize_inline_formats,
+    serialize_inline_formats,
+)
+from src.documents.service import DocumentService
 from src.iam import AccessService, Action, AuthService, Role, UserView
 from src.iam.errors import AccessDeniedError, InvalidSessionError
 from src.iam.service import security_log
@@ -51,6 +56,9 @@ ERROR_MESSAGES = {
     "too_long": (
         f"Абзац задовгий: щонайбільше {MAX_PARAGRAPH_LENGTH} символів."
     ),
+    "inline_formats_required": (
+        "Оновіть редактор і перечитайте абзац перед редагуванням."
+    ),
     "forbidden": "Курсори доступні лише редакторам.",
 }
 
@@ -70,6 +78,7 @@ class _Session:
     websocket: WebSocket
     document_id: int
     user: UserView
+    documents: DocumentService
     connection: Connection
     access: AccessService
     locks: LockManager
@@ -117,6 +126,7 @@ async def collab_document(websocket: WebSocket, document_id: int) -> None:
         websocket=websocket,
         document_id=document_id,
         user=user,
+        documents=app_state.documents.service,
         connection=Connection(websocket, user.id, user.name, role),
         access=app_state.access,
         locks=app_state.lock_manager,
@@ -329,6 +339,29 @@ async def _on_paragraph_edit(
     if len(content) > MAX_PARAGRAPH_LENGTH:
         await session.error("too_long")
         return
+    if "inline_formats" not in message:
+        try:
+            paragraph = await asyncio.to_thread(
+                session.documents.get_paragraph,
+                session.user.id,
+                session.document_id,
+                paragraph_id,
+            )
+        except (DocumentNotFoundError, ParagraphNotFoundError):
+            await session.error("invalid_message")
+            return
+        if paragraph.inline_formats:
+            await session.error("inline_formats_required")
+            return
+        inline_formats = ()
+    else:
+        try:
+            inline_formats = normalize_inline_formats(
+                content, message["inline_formats"]
+            )
+        except ValueError:
+            await session.error("invalid_message")
+            return
     holder = session.locks.holder(session.document_id, paragraph_id)
     if holder != session.user.id:
         await session.error("lock_required")
@@ -338,6 +371,7 @@ async def _on_paragraph_edit(
             "type": "paragraph.updated",
             "paragraph_id": paragraph_id,
             "content": content,
+            "inline_formats": serialize_inline_formats(inline_formats),
             "author_id": str(session.user.id),
         },
         include_self=False,

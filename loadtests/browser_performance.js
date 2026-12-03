@@ -1,4 +1,4 @@
-// Встав цей код у консоль DevTools обох вкладок одного тестового документа.
+
 (() => {
   const paragraphList = document.querySelector("#paragraph-list");
   const toolbar = document.querySelector(".format-toolbar");

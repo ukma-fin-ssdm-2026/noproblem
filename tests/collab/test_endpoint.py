@@ -167,6 +167,14 @@ def test_ping_gets_pong(
         '{"type": "lock.acquire", "paragraph_id": true}',
         '{"type": "lock.release", "paragraph_id": 0}',
         '{"type": "paragraph.edit", "paragraph_id": 1}',
+        (
+            '{"type": "paragraph.edit", "paragraph_id": 1, "content": "x", '
+            '"inline_formats": null}'
+        ),
+        (
+            '{"type": "paragraph.edit", "paragraph_id": 1, "content": "x", '
+            '"inline_formats": [{"start": 0, "end": 1, "mark": "html"}]}'
+        ),
     ],
 )
 def test_invalid_message_gets_error_and_keeps_connection(
@@ -353,17 +361,94 @@ def test_edit_from_lock_holder_reaches_others_only(
                     "type": "paragraph.edit",
                     "paragraph_id": paragraph_id,
                     "content": "Новий текст",
+                    "inline_formats": [],
                 }
             )
             assert ws_petro.receive_json() == {
                 "type": "paragraph.updated",
                 "paragraph_id": paragraph_id,
                 "content": "Новий текст",
+                "inline_formats": [],
                 "author_id": user_id(client, olena),
             }
             # Автор свою зміну назад не отримує: наступне — pong.
             ws_olena.send_json({"type": "ping"})
             assert ws_olena.receive_json() == {"type": "pong"}
+
+
+def test_edit_broadcasts_validated_inline_formats(
+    client: TestClient,
+    olena: Headers,
+    petro: Headers,
+    document_id: int,
+    paragraph_id: int,
+) -> None:
+    share(client, olena, document_id, "petro@example.com", "editor")
+    with joined(client, document_id, olena) as ws_olena:
+        with joined(client, document_id, petro) as ws_petro:
+            ws_olena.receive_json()
+            ws_olena.send_json(
+                {"type": "lock.acquire", "paragraph_id": paragraph_id}
+            )
+            ws_olena.receive_json()
+            ws_olena.receive_json()
+            ws_petro.receive_json()
+
+            ws_olena.send_json(
+                {
+                    "type": "paragraph.edit",
+                    "paragraph_id": paragraph_id,
+                    "content": "Кіт 🐈",
+                    "inline_formats": [
+                        {"start": 0, "end": 3, "mark": "bold"},
+                        {"start": 4, "end": 5, "mark": "italic"},
+                    ],
+                }
+            )
+            update = ws_petro.receive_json()
+            assert update["type"] == "paragraph.updated"
+            assert update["content"] == "Кіт 🐈"
+            assert update["inline_formats"] == [
+                {"start": 0, "end": 3, "mark": "bold"},
+                {"start": 4, "end": 5, "mark": "italic"},
+            ]
+            assert "format_type" not in update
+
+
+def test_old_client_cannot_broadcast_text_for_formatted_paragraph(
+    client: TestClient,
+    olena: Headers,
+    petro: Headers,
+    document_id: int,
+    paragraph_id: int,
+) -> None:
+    share(client, olena, document_id, "petro@example.com", "editor")
+    response = client.patch(
+        f"{API}/documents/{document_id}/paragraphs/{paragraph_id}",
+        json={"inline_formats": [{"start": 0, "end": 1, "mark": "bold"}]},
+        headers=olena,
+    )
+    assert response.status_code == 200
+
+    with joined(client, document_id, olena) as ws_olena:
+        with joined(client, document_id, petro) as ws_petro:
+            ws_olena.receive_json()
+            ws_olena.send_json(
+                {"type": "lock.acquire", "paragraph_id": paragraph_id}
+            )
+            ws_olena.receive_json()
+            ws_olena.receive_json()
+            ws_petro.receive_json()
+            ws_olena.send_json(
+                {
+                    "type": "paragraph.edit",
+                    "paragraph_id": paragraph_id,
+                    "content": "Застарілий текст",
+                }
+            )
+            assert ws_olena.receive_json()["code"] == "inline_formats_required"
+            ws_petro.send_json({"type": "ping"})
+            assert ws_petro.receive_json() == {"type": "pong"}
 
 
 def test_edit_without_lock_is_rejected(
