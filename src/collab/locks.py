@@ -12,6 +12,8 @@ class LockManager:
     def __init__(self) -> None:
         self._lock = Lock()
         self._holders: dict[tuple[int, int], UUID] = {}
+        self._restoring: set[int] = set()
+        self._active_changes: dict[int, int] = {}
 
     def acquire(
         self, document_id: int, paragraph_id: int, user_id: UUID
@@ -19,11 +21,50 @@ class LockManager:
         """Заблокувати вільний абзац або повторно взяти власне блокування."""
         key = (document_id, paragraph_id)
         with self._lock:
+            if document_id in self._restoring:
+                return False
             holder = self._holders.get(key)
             if holder is not None and holder != user_id:
                 return False
             self._holders[key] = user_id
             return True
+
+    def begin_change(self, document_id: int) -> bool:
+        """Реєструє зміну абзаців, не допускаючи гонку з restore."""
+        with self._lock:
+            if document_id in self._restoring:
+                return False
+            self._active_changes[document_id] = (
+                self._active_changes.get(document_id, 0) + 1
+            )
+            return True
+
+    def end_change(self, document_id: int) -> None:
+        with self._lock:
+            active = self._active_changes.get(document_id, 0)
+            if active <= 1:
+                self._active_changes.pop(document_id, None)
+            else:
+                self._active_changes[document_id] = active - 1
+
+    def begin_restore(self, document_id: int) -> bool:
+        """Зарезервувати документ, якщо він не має активних блокувань."""
+        with self._lock:
+            if (
+                document_id in self._restoring
+                or self._active_changes.get(document_id, 0) > 0
+                or any(
+                    locked_document_id == document_id
+                    for locked_document_id, _paragraph_id in self._holders
+                )
+            ):
+                return False
+            self._restoring.add(document_id)
+            return True
+
+    def end_restore(self, document_id: int) -> None:
+        with self._lock:
+            self._restoring.discard(document_id)
 
     def release(
         self, document_id: int, paragraph_id: int, user_id: UUID

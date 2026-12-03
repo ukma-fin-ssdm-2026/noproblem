@@ -11,13 +11,17 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
+from collections.abc import Iterator
 from uuid import UUID
 
 from src.documents.errors import (
+    DocumentLockedError,
     DocumentNotFoundError,
     DocumentNotInTrashError,
+    DocumentVersionNotFoundError,
     IdempotencyConflictError,
     InlineFormatsRequiredError,
     ParagraphLockedError,
@@ -158,6 +162,37 @@ class DocumentService:
         self._require_active(document_id)
         return self._versions.list(document_id, limit, offset)
 
+    def get_version(
+        self, user_id: UUID, document_id: int, version_id: int
+    ) -> DocumentVersion:
+        """Вміст версії активного документа для попереднього перегляду."""
+        self._access.check(user_id, document_id, Action.VIEW)
+        self._require_active(document_id)
+        version = self._versions.get(document_id, version_id)
+        if version is None:
+            raise DocumentVersionNotFoundError(document_id, version_id)
+        return version
+
+    def restore_version(
+        self, user_id: UUID, document_id: int, version_id: int
+    ) -> DocumentVersion:
+        """Атомарно відновлює знімок для редактора активного документа."""
+        self._access.check(user_id, document_id, Action.EDIT)
+        self._require_active(document_id)
+        if self._locks is not None and not self._locks.begin_restore(
+            document_id
+        ):
+            raise DocumentLockedError()
+        try:
+            restored = self._versions.restore(
+                document_id, version_id, user_id, self._clock.now()
+            )
+            self._notify_changed(document_id, "paragraphs", user_id)
+            return restored
+        finally:
+            if self._locks is not None:
+                self._locks.end_restore(document_id)
+
     def rename(self, user_id: UUID, document_id: int, title: str) -> Document:
         """Змінює назву активного документа (FR-014)."""
         self._access.check(user_id, document_id, Action.EDIT)
@@ -240,20 +275,21 @@ class DocumentService:
         """
         self._access.check(user_id, document_id, Action.EDIT)
         self._require_active(document_id)
-        normalized_inline_formats = normalize_inline_formats(
-            content, list(inline_formats)
-        )
-        paragraph = self._paragraphs.insert(
-            document_id,
-            position,
-            content,
-            format_type,
-            normalized_inline_formats,
-        )
-        self._touch(document_id)
-        self._snapshot_version(document_id, user_id)
-        self._notify_changed(document_id, "paragraphs", user_id)
-        return paragraph
+        with self._paragraph_change(document_id):
+            normalized_inline_formats = normalize_inline_formats(
+                content, list(inline_formats)
+            )
+            paragraph = self._paragraphs.insert(
+                document_id,
+                position,
+                content,
+                format_type,
+                normalized_inline_formats,
+            )
+            self._touch(document_id)
+            self._snapshot_version(document_id, user_id)
+            self._notify_changed(document_id, "paragraphs", user_id)
+            return paragraph
 
     def update_paragraph(
         self,
@@ -273,40 +309,51 @@ class DocumentService:
         """
         self._access.check(user_id, document_id, Action.EDIT)
         self._require_active(document_id)
-        current = self._paragraphs.get(document_id, paragraph_id)
-        if current is None:
-            raise ParagraphNotFoundError(document_id, paragraph_id)
-        self._ensure_paragraph_unlocked(user_id, document_id, paragraph_id)
-        new_content = current.content if content is None else content
-        if (
-            content is not None
-            and content != current.content
-            and inline_formats is None
-            and current.inline_formats
-        ):
-            raise InlineFormatsRequiredError()
-        normalized_inline_formats = (
-            None
-            if inline_formats is None
-            else normalize_inline_formats(new_content, list(inline_formats))
-        )
-        paragraph = self._paragraphs.update(
-            document_id,
-            paragraph_id,
-            content,
-            position,
-            format_type,
-            normalized_inline_formats,
-        )
-        if paragraph is None:
-            raise ParagraphNotFoundError(document_id, paragraph_id)
-        self._touch(document_id)
-        self._snapshot_version(document_id, user_id)
-        if (position is not None and position != current.position) or (
-            format_type is not None and format_type != current.format_type
-        ):
-            self._notify_changed(document_id, "paragraphs", user_id)
-        return paragraph
+        with self._paragraph_change(document_id):
+            current = self._paragraphs.get(document_id, paragraph_id)
+            if current is None:
+                raise ParagraphNotFoundError(document_id, paragraph_id)
+            self._ensure_paragraph_unlocked(user_id, document_id, paragraph_id)
+            new_content = current.content if content is None else content
+            if (
+                content is not None
+                and content != current.content
+                and inline_formats is None
+                and current.inline_formats
+            ):
+                raise InlineFormatsRequiredError()
+            normalized_inline_formats = (
+                None
+                if inline_formats is None
+                else normalize_inline_formats(
+                    new_content, list(inline_formats)
+                )
+            )
+            paragraph = self._paragraphs.update(
+                document_id,
+                paragraph_id,
+                content,
+                position,
+                format_type,
+                normalized_inline_formats,
+            )
+            if paragraph is None:
+                raise ParagraphNotFoundError(document_id, paragraph_id)
+            self._touch(document_id)
+            self._snapshot_version(document_id, user_id)
+            if (
+                (position is not None and position != current.position)
+                or (
+                    format_type is not None
+                    and format_type != current.format_type
+                )
+                or (
+                    normalized_inline_formats is not None
+                    and normalized_inline_formats != current.inline_formats
+                )
+            ):
+                self._notify_changed(document_id, "paragraphs", user_id)
+            return paragraph
 
     def delete_paragraph(
         self, user_id: UUID, document_id: int, paragraph_id: int
@@ -314,16 +361,17 @@ class DocumentService:
         """Видаляє абзац; наступні зсуваються на одну позицію вгору."""
         self._access.check(user_id, document_id, Action.EDIT)
         self._require_active(document_id)
-        if self._paragraphs.get(document_id, paragraph_id) is None:
-            raise ParagraphNotFoundError(document_id, paragraph_id)
-        self._ensure_paragraph_unlocked(user_id, document_id, paragraph_id)
-        if not self._paragraphs.delete(document_id, paragraph_id):
-            raise ParagraphNotFoundError(document_id, paragraph_id)
-        if self._locks is not None:
-            self._locks.release(document_id, paragraph_id, user_id)
-        self._touch(document_id)
-        self._snapshot_version(document_id, user_id)
-        self._notify_changed(document_id, "paragraphs", user_id)
+        with self._paragraph_change(document_id):
+            if self._paragraphs.get(document_id, paragraph_id) is None:
+                raise ParagraphNotFoundError(document_id, paragraph_id)
+            self._ensure_paragraph_unlocked(user_id, document_id, paragraph_id)
+            if not self._paragraphs.delete(document_id, paragraph_id):
+                raise ParagraphNotFoundError(document_id, paragraph_id)
+            if self._locks is not None:
+                self._locks.release(document_id, paragraph_id, user_id)
+            self._touch(document_id)
+            self._snapshot_version(document_id, user_id)
+            self._notify_changed(document_id, "paragraphs", user_id)
 
     #
     # Допоміжне
@@ -406,6 +454,18 @@ class DocumentService:
         holder = self._locks.holder(document_id, paragraph_id)
         if holder is not None and holder != user_id:
             raise ParagraphLockedError()
+
+    @contextmanager
+    def _paragraph_change(self, document_id: int) -> Iterator[None]:
+        if self._locks is not None and not self._locks.begin_change(
+            document_id
+        ):
+            raise DocumentLockedError()
+        try:
+            yield
+        finally:
+            if self._locks is not None:
+                self._locks.end_change(document_id)
 
 
 def _is_expired(document: Document, now: datetime) -> bool:

@@ -71,3 +71,54 @@ def test_concurrent_acquire_has_exactly_one_winner() -> None:
 
     assert sum(results) == 1
     assert manager.holder(7, 9) in users
+
+
+def test_restore_reservation_rejects_locks_and_in_flight_changes() -> None:
+    manager = LockManager()
+    user = uuid4()
+
+    assert manager.begin_change(1)
+    assert not manager.begin_restore(1)
+    manager.end_change(1)
+
+    assert manager.acquire(1, 2, user)
+    assert not manager.begin_restore(1)
+    assert manager.release(1, 2, user)
+
+    assert manager.begin_restore(1)
+    assert not manager.acquire(1, 2, user)
+    assert not manager.begin_change(1)
+    assert not manager.begin_restore(1)
+    manager.end_restore(1)
+    assert manager.acquire(1, 2, user)
+
+
+def test_lock_acquire_and_restore_reservation_are_mutually_exclusive() -> None:
+    manager = LockManager()
+
+    for document_id in range(20):
+        user = uuid4()
+        barrier = Barrier(2)
+
+        def acquire() -> bool:
+            barrier.wait()
+            return manager.acquire(document_id, 1, user)
+
+        def begin_restore() -> bool:
+            barrier.wait()
+            return manager.begin_restore(document_id)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            acquire_result = executor.submit(acquire)
+            restore_result = executor.submit(begin_restore)
+            acquired = acquire_result.result()
+            restoring = restore_result.result()
+
+        assert acquired != restoring
+        if restoring:
+            assert manager.locks(document_id) == {}
+            manager.end_restore(document_id)
+        else:
+            assert manager.holder(document_id, 1) == user
+            assert not manager.begin_restore(document_id)
+            assert manager.release(document_id, 1, user)

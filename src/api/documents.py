@@ -37,10 +37,12 @@ from src.api.common import (
     VALIDATION_ERROR_RESPONSE,
     ApiError,
 )
-from src.api.security import get_access, require_user
+from src.api.security import get_access, get_iam, require_user
 from src.documents.errors import (
+    DocumentLockedError,
     DocumentNotFoundError,
     DocumentNotInTrashError,
+    DocumentVersionNotFoundError,
     DocumentsError,
     IdempotencyConflictError,
     InlineFormatsRequiredError,
@@ -55,9 +57,15 @@ from src.documents.inline_formats import (
     normalize_inline_formats,
     serialize_inline_formats,
 )
-from src.documents.models import Document, Paragraph, ParagraphFormat
+from src.documents.models import (
+    Document,
+    DocumentVersion,
+    Paragraph,
+    ParagraphFormat,
+    VersionParagraph,
+)
 from src.documents.service import DocumentService
-from src.iam import AccessService, Role, UserView
+from src.iam import AccessService, AuthService, Role, UserView
 
 
 class AccessMode(str, Enum):
@@ -339,6 +347,65 @@ class ParagraphsResponse(BaseModel):
     )
 
 
+class VersionAuthorResponse(BaseModel):
+    """Автор знімка."""
+
+    id: UUID
+    name: str | None = Field(
+        description=(
+            "Ім'я автора або null, якщо його обліковий запис відсутній."
+        )
+    )
+
+
+class DocumentVersionSummaryResponse(BaseModel):
+    """Метадані знімка для списку історії."""
+
+    id: int
+    created_at: datetime
+    author: VersionAuthorResponse
+    paragraph_count: int = Field(ge=0)
+
+
+class DocumentVersionsResponse(BaseModel):
+    """Сторінка історії версій документа."""
+
+    versions: list[DocumentVersionSummaryResponse]
+    pagination: PaginationInfo
+
+
+class VersionParagraphResponse(BaseModel):
+    """Абзац у знімку версії."""
+
+    position: int = Field(ge=0)
+    content: str
+    format_type: Literal["normal", "h1", "bullet", "ordered", "quote"]
+    inline_formats: list[InlineFormatRangePayload] = Field(
+        default_factory=list,
+        description="Діапазони жирного й курсиву в plain-text вмісті.",
+    )
+
+
+class DocumentVersionResponse(DocumentVersionSummaryResponse):
+    """Повний знімок для попереднього перегляду."""
+
+    paragraphs: list[VersionParagraphResponse]
+
+
+class DocumentVersionRestoreResponse(BaseModel):
+    """Результат відновлення знімка."""
+
+    restored_from_version_id: int = Field(
+        description="Ідентифікатор версії, з якої відновлено документ."
+    )
+    new_version_id: int = Field(
+        description="Ідентифікатор нового знімка після відновлення."
+    )
+    created_at: datetime = Field(
+        description="Час створення нового знімка після відновлення."
+    )
+
+
 COMMON_ERROR_RESPONSES = {
     **AUTH_ERROR_RESPONSES,
     status.HTTP_422_UNPROCESSABLE_CONTENT: VALIDATION_ERROR_RESPONSE,
@@ -355,6 +422,23 @@ RESOURCE_ERROR_RESPONSES = {
         "content": {
             "application/json": {
                 "example": {"detail": "Документ не знайдено."}
+            }
+        },
+    },
+}
+
+VERSION_ERROR_RESPONSES = {
+    **COMMON_ERROR_RESPONSES,
+    status.HTTP_404_NOT_FOUND: {
+        "model": ApiError,
+        "description": (
+            "Активний документ або версію цього документа не знайдено."
+        ),
+        "content": {
+            "application/json": {
+                "example": {
+                    "detail": "Версію з id=2 не знайдено в документі 1."
+                }
             }
         },
     },
@@ -392,6 +476,7 @@ def get_document_service(request: Request) -> DocumentService:
 
 Documents = Annotated[DocumentService, Depends(get_document_service)]
 Access = Annotated[AccessService, Depends(get_access)]
+Iam = Annotated[AuthService, Depends(get_iam)]
 
 
 def document_response(document: Document) -> DocumentResponse:
@@ -416,6 +501,38 @@ def paragraph_response(paragraph: Paragraph) -> ParagraphResponse:
     )
 
 
+def version_author_response(
+    iam: AuthService, version: DocumentVersion
+) -> VersionAuthorResponse:
+    author = iam.get_user(version.author_id)
+    return VersionAuthorResponse(
+        id=version.author_id,
+        name=None if author is None else author.name,
+    )
+
+
+def version_summary_response(
+    iam: AuthService, version: DocumentVersion
+) -> DocumentVersionSummaryResponse:
+    return DocumentVersionSummaryResponse(
+        id=version.id,
+        created_at=version.created_at,
+        author=version_author_response(iam, version),
+        paragraph_count=len(version.paragraphs),
+    )
+
+
+def version_paragraph_response(
+    paragraph: VersionParagraph,
+) -> VersionParagraphResponse:
+    return VersionParagraphResponse(
+        position=paragraph.position,
+        content=paragraph.content,
+        format_type=paragraph.format_type.value,
+        inline_formats=serialize_inline_formats(paragraph.inline_formats),
+    )
+
+
 # Відповідь API для кожного доменного винятку документів: клас
 # винятку, HTTP-статус і шаблон тексту. Поля в ``{}`` беруться з
 # атрибутів винятку (``document_id``, ``paragraph_id``). Таблицю
@@ -433,9 +550,19 @@ DOCUMENT_ERROR_RESPONSES: tuple[tuple[type[DocumentsError], int, str], ...] = (
         "Документ з id={document_id} не знайдено в кошику.",
     ),
     (
+        DocumentVersionNotFoundError,
+        status.HTTP_404_NOT_FOUND,
+        "Версію з id={version_id} не знайдено в документі {document_id}.",
+    ),
+    (
         ParagraphNotFoundError,
         status.HTTP_404_NOT_FOUND,
         "Абзац з id={paragraph_id} не знайдено в документі {document_id}.",
+    ),
+    (
+        DocumentLockedError,
+        status.HTTP_409_CONFLICT,
+        "Документ зараз редагується. Спробуйте відновити версію пізніше.",
     ),
     (
         ParagraphLockedError,
@@ -681,6 +808,124 @@ def read_document(
             if owner is not None
             else None
         ),
+    )
+
+
+@router.get(
+    "/documents/{document_id}/versions",
+    response_model=DocumentVersionsResponse,
+    summary="Отримати історію версій документа",
+    description=(
+        "Повертає сторінку знімків активного документа, від найновішого "
+        "до найстарішого. Перегляд доступний усім учасникам документа з "
+        "правом VIEW."
+    ),
+    response_description="Метадані версій та пагінація.",
+    responses={
+        status.HTTP_200_OK: {"description": "Історію версій отримано."},
+        **VERSION_ERROR_RESPONSES,
+    },
+)
+def list_document_versions(
+    service: Documents,
+    iam: Iam,
+    document_id: Annotated[int, DOCUMENT_PATH_ID],
+    user: CurrentUser,
+    limit: Annotated[
+        int,
+        Query(
+            ge=1,
+            le=100,
+            description="Максимальна кількість версій у відповіді.",
+            examples=[20],
+        ),
+    ] = 20,
+    offset: Annotated[
+        int,
+        Query(
+            ge=0,
+            description="Кількість новіших версій, які потрібно пропустити.",
+            examples=[0],
+        ),
+    ] = 0,
+) -> DocumentVersionsResponse:
+    page = service.list_versions(user.id, document_id, limit, offset)
+    return DocumentVersionsResponse(
+        versions=[version_summary_response(iam, item) for item in page.items],
+        pagination=pagination_info(limit, offset, page.total),
+    )
+
+
+@router.get(
+    "/documents/{document_id}/versions/{version_id}",
+    response_model=DocumentVersionResponse,
+    summary="Переглянути версію документа",
+    description=(
+        "Повертає повний вміст вибраного знімка лише для читання. Версія "
+        "має належати вказаному активному документу; потрібне право VIEW."
+    ),
+    response_description="Метадані й абзаци знімка.",
+    responses={
+        status.HTTP_200_OK: {"description": "Версію отримано."},
+        **VERSION_ERROR_RESPONSES,
+    },
+)
+def read_document_version(
+    service: Documents,
+    iam: Iam,
+    document_id: Annotated[int, DOCUMENT_PATH_ID],
+    version_id: Annotated[
+        int, Path(gt=0, description="Додатний ідентифікатор версії.")
+    ],
+    user: CurrentUser,
+) -> DocumentVersionResponse:
+    version = service.get_version(user.id, document_id, version_id)
+    return DocumentVersionResponse(
+        **version_summary_response(iam, version).model_dump(),
+        paragraphs=[
+            version_paragraph_response(item) for item in version.paragraphs
+        ],
+    )
+
+
+@router.post(
+    "/documents/{document_id}/versions/{version_id}/restore",
+    response_model=DocumentVersionRestoreResponse,
+    summary="Відновити версію документа",
+    description=(
+        "Замінює абзаци активного документа вибраним знімком. Доступно "
+        "власнику й редакторам із правом EDIT. Операція атомарна: перед "
+        "заміною створюється знімок поточного стану, після заміни — новий "
+        "знімок відновленого стану. Поки триває відновлення, нові "
+        "блокування й зміни абзаців не приймаються. Якщо документ уже має "
+        "активне блокування або зміну, повертається 409 без зміни документа "
+        "чи історії."
+    ),
+    response_description="Ідентифікатори джерельної та створеної версії.",
+    responses={
+        status.HTTP_200_OK: {"description": "Версію документа відновлено."},
+        status.HTTP_409_CONFLICT: {
+            "model": ApiError,
+            "description": (
+                "Документ редагується або має блокування; змін не застосовано."
+            ),
+        },
+        **VERSION_ERROR_RESPONSES,
+    },
+)
+def restore_document_version(
+    service: Documents,
+    document_id: Annotated[int, DOCUMENT_PATH_ID],
+    version_id: Annotated[
+        int, Path(gt=0, description="Додатний ідентифікатор версії.")
+    ],
+    user: CurrentUser,
+) -> DocumentVersionRestoreResponse:
+    restored = service.restore_version(user.id, document_id, version_id)
+    return DocumentVersionRestoreResponse(
+        restored_from_version_id=version_id,
+        new_version_id=restored.id,
+        created_at=restored.created_at,
     )
 
 

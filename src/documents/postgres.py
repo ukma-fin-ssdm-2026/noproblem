@@ -23,6 +23,7 @@ from psycopg.types.json import Jsonb
 
 from src.documents.errors import (
     DocumentNotFoundError,
+    DocumentVersionNotFoundError,
     InsertPositionError,
     MovePositionError,
 )
@@ -344,6 +345,109 @@ class PostgresVersionRepository:
 
     def __init__(self, pool: ConnectionPool) -> None:
         self._pool = pool
+
+    def get(self, document_id: int, version_id: int) -> DocumentVersion | None:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT id, document_id, author_id, created_at, paragraphs "
+                "FROM document_versions "
+                "WHERE document_id = %s AND id = %s",
+                (document_id, version_id),
+            ).fetchone()
+        return None if row is None else _to_document_version(row)
+
+    def restore(
+        self,
+        document_id: int,
+        version_id: int,
+        author_id: UUID,
+        now: datetime,
+    ) -> DocumentVersion:
+        with self._pool.connection() as conn, conn.transaction():
+            document = conn.execute(
+                "SELECT deleted_at FROM documents WHERE id = %s FOR UPDATE",
+                (document_id,),
+            ).fetchone()
+            if document is None or document["deleted_at"] is not None:
+                raise DocumentNotFoundError(document_id)
+
+            row = conn.execute(
+                "SELECT id, document_id, author_id, created_at, paragraphs "
+                "FROM document_versions "
+                "WHERE document_id = %s AND id = %s",
+                (document_id, version_id),
+            ).fetchone()
+            if row is None:
+                raise DocumentVersionNotFoundError(document_id, version_id)
+            target = _to_document_version(row)
+
+            current_rows = conn.execute(
+                "SELECT position, content, format_type, inline_formats "
+                "FROM paragraphs "
+                "WHERE document_id = %s ORDER BY position",
+                (document_id,),
+            ).fetchall()
+            current = tuple(
+                VersionParagraph(
+                    position=paragraph["position"],
+                    content=paragraph["content"],
+                    format_type=ParagraphFormat(paragraph["format_type"]),
+                    inline_formats=normalize_inline_formats(
+                        paragraph["content"], paragraph["inline_formats"]
+                    ),
+                )
+                for paragraph in current_rows
+            )
+
+            def save_version(
+                paragraphs: tuple[VersionParagraph, ...],
+            ) -> DocumentVersion:
+                payload = [
+                    {
+                        "position": paragraph.position,
+                        "content": paragraph.content,
+                        "format_type": paragraph.format_type.value,
+                        "inline_formats": serialize_inline_formats(
+                            paragraph.inline_formats
+                        ),
+                    }
+                    for paragraph in paragraphs
+                ]
+                saved = conn.execute(
+                    "INSERT INTO document_versions "
+                    "(document_id, author_id, created_at, paragraphs) "
+                    "VALUES (%s, %s, %s, %s) "
+                    "RETURNING id, document_id, author_id, created_at, "
+                    "paragraphs",
+                    (document_id, author_id, now, Jsonb(payload)),
+                ).fetchone()
+                return _to_document_version(saved)
+
+            save_version(current)
+            conn.execute(
+                "DELETE FROM paragraphs WHERE document_id = %s",
+                (document_id,),
+            )
+            for paragraph in target.paragraphs:
+                conn.execute(
+                    "INSERT INTO paragraphs "
+                    "(document_id, position, content, format_type, "
+                    "inline_formats) VALUES (%s, %s, %s, %s, %s)",
+                    (
+                        document_id,
+                        paragraph.position,
+                        paragraph.content,
+                        paragraph.format_type.value,
+                        Jsonb(
+                            serialize_inline_formats(paragraph.inline_formats)
+                        ),
+                    ),
+                )
+            conn.execute(
+                "UPDATE documents SET updated_at = %s WHERE id = %s",
+                (now, document_id),
+            )
+            return save_version(target.paragraphs)
 
     def add(self, version: DocumentVersion) -> DocumentVersion:
         paragraphs = [

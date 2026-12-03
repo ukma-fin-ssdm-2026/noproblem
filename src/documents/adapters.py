@@ -21,6 +21,7 @@ from uuid import UUID
 
 from src.documents.errors import (
     DocumentNotFoundError,
+    DocumentVersionNotFoundError,
     InsertPositionError,
     MovePositionError,
 )
@@ -36,6 +37,7 @@ from src.documents.models import (
     Page,
     Paragraph,
     ParagraphFormat,
+    VersionParagraph,
 )
 
 
@@ -276,6 +278,93 @@ class InMemoryVersionRepository:
 
     def __init__(self, store: InMemoryDocumentStore) -> None:
         self._store = store
+
+    def get(self, document_id: int, version_id: int) -> DocumentVersion | None:
+        with self._store.lock:
+            return next(
+                (
+                    version
+                    for version in self._store.versions.get(document_id, [])
+                    if version.id == version_id
+                ),
+                None,
+            )
+
+    def restore(
+        self,
+        document_id: int,
+        version_id: int,
+        author_id: UUID,
+        now: datetime,
+    ) -> DocumentVersion:
+        store = self._store
+        with store.lock:
+            document = store.documents.get(document_id)
+            if document is None or document.is_trashed:
+                raise DocumentNotFoundError(document_id)
+            target = next(
+                (
+                    version
+                    for version in store.versions.get(document_id, [])
+                    if version.id == version_id
+                ),
+                None,
+            )
+            if target is None:
+                raise DocumentVersionNotFoundError(document_id, version_id)
+
+            current = tuple(
+                VersionParagraph(
+                    position=paragraph.position,
+                    content=paragraph.content,
+                    format_type=paragraph.format_type,
+                    inline_formats=paragraph.inline_formats,
+                )
+                for paragraph in store.paragraphs.get(document_id, [])
+            )
+            before = DocumentVersion(
+                id=store.next_version_id,
+                document_id=document_id,
+                author_id=author_id,
+                created_at=now,
+                paragraphs=current,
+            )
+
+            restored_paragraphs = []
+            next_paragraph_id = store.next_paragraph_id
+            for paragraph in target.paragraphs:
+                restored_paragraphs.append(
+                    Paragraph(
+                        id=next_paragraph_id,
+                        document_id=document_id,
+                        position=paragraph.position,
+                        content=paragraph.content,
+                        format_type=paragraph.format_type,
+                        inline_formats=paragraph.inline_formats,
+                    )
+                )
+                next_paragraph_id += 1
+
+            restored = DocumentVersion(
+                id=store.next_version_id + 1,
+                document_id=document_id,
+                author_id=author_id,
+                created_at=now,
+                paragraphs=tuple(target.paragraphs),
+            )
+            updated_document = replace(document, updated_at=now)
+            updated_versions = [
+                *store.versions.get(document_id, []),
+                before,
+                restored,
+            ]
+
+            store.paragraphs[document_id] = restored_paragraphs
+            store.documents[document_id] = updated_document
+            store.versions[document_id] = updated_versions
+            store.next_paragraph_id = next_paragraph_id
+            store.next_version_id += 2
+            return restored
 
     def add(self, version: DocumentVersion) -> DocumentVersion:
         store = self._store

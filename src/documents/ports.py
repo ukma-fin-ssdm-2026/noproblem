@@ -165,8 +165,22 @@ class ParagraphRepository(Protocol):
 class VersionRepository(Protocol):
     """Сховище незмінних знімків вмісту документів."""
 
+    def get(self, document_id: int, version_id: int) -> DocumentVersion | None:
+        """Повертає версію цього документа або ``None``."""
+        ...
+
     def add(self, version: DocumentVersion) -> DocumentVersion:
         """Зберігає знімок, призначає id і повертає збережену версію."""
+        ...
+
+    def restore(
+        self,
+        document_id: int,
+        version_id: int,
+        author_id: UUID,
+        now: datetime,
+    ) -> DocumentVersion:
+        """Атомарно відновлює знімок та повертає нову версію стану."""
         ...
 
     def latest(self, document_id: int) -> DocumentVersion | None:
@@ -182,6 +196,22 @@ class VersionRepository(Protocol):
 
 class ParagraphLocks(Protocol):
     """Інтерфейс сервісу документів до блокувань абзаців."""
+
+    def begin_change(self, document_id: int) -> bool:
+        """Зареєструвати зміну, якщо restore не виконується."""
+        ...
+
+    def end_change(self, document_id: int) -> None:
+        """Завершити зареєстровану зміну абзаців."""
+        ...
+
+    def begin_restore(self, document_id: int) -> bool:
+        """Зарезервувати документ, якщо немає активних блокувань."""
+        ...
+
+    def end_restore(self, document_id: int) -> None:
+        """Зняти резервування документа після restore."""
+        ...
 
     def holder(self, document_id: int, paragraph_id: int) -> UUID | None:
         """Повертає власника блокування або ``None``."""
