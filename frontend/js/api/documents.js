@@ -296,5 +296,45 @@ export function searchDocuments(query, { signal } = {}) {
   });
 }
 
+const VERSIONS_PAGE_SIZE = 20;
+
+/**
+ * Loads one page of a document's version history.
+ * @param {number} documentId
+ * @param {{offset?: number}} [options]
+ * @returns {Promise<{versions: object[], pagination: object}>}
+ */
+export function listVersions(documentId, { offset = 0 } = {}) {
+  return request(
+    `/documents/${documentId}/versions?limit=${VERSIONS_PAGE_SIZE}&offset=${offset}`,
+    { authenticated: true },
+  );
+}
+
+/**
+ * Loads one version snapshot (metadata + paragraphs), read-only.
+ * @param {number} documentId
+ * @param {number} versionId
+ * @returns {Promise<object>}
+ */
+export function getVersion(documentId, versionId) {
+  return request(`/documents/${documentId}/versions/${versionId}`, {
+    authenticated: true,
+  });
+}
+
+/**
+ * Restores a document to a previous version's paragraphs.
+ * @param {number} documentId
+ * @param {number} versionId
+ * @returns {Promise<{restored_from_version_id: number, new_version_id: number, created_at: string}>}
+ */
+export function restoreVersion(documentId, versionId) {
+  return request(`/documents/${documentId}/versions/${versionId}/restore`, {
+    method: "POST",
+    authenticated: true,
+  });
+}
+
 
 /*p.s. File was created by Copilot and reviewed by Olha Bidochka*/
