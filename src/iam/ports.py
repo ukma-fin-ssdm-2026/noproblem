@@ -215,7 +215,9 @@ class AccessRepository(Protocol):
         """Доступи користувача, відсортовані за ``document_id``."""
         ...
 
-    def create_invitation(self, invitation: PendingInvitation) -> PendingInvitation:
+    def create_invitation(
+        self, invitation: PendingInvitation
+    ) -> PendingInvitation:
         """Створює або оновлює очікуване запрошення."""
         ...
 

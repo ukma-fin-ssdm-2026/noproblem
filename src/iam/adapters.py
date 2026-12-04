@@ -314,7 +314,10 @@ class InMemoryAccessRepository:
         with self._lock:
             invitations = [
                 invitation
-                for (invitation_email, _), invitation in self._invitations.items()
+                for (
+                    invitation_email,
+                    _,
+                ), invitation in self._invitations.items()
                 if invitation_email == email.value
             ]
             for invitation in invitations:

@@ -324,13 +324,15 @@ class AccessService:
     def invite(
         self, owner_id: UUID, document_id: int, email: str, role: Role
     ) -> PendingInvitation:
-        """Створює очікуване запрошення для незареєстрованого email (FR-007)."""
+        """Створює запрошення для незареєстрованого email (FR-007)."""
         self.check(owner_id, document_id, Action.MANAGE_ACCESS)
         if role is Role.OWNER:
             raise OwnerAccessChangeError()
         parsed_email = Email.parse(email)
         if self._auth.find_user_by_email(parsed_email.value) is not None:
-            raise RuntimeError("Зареєстрований користувач має використовувати share.")
+            raise RuntimeError(
+                "Зареєстрований користувач має використовувати share."
+            )
         invitation = PendingInvitation(
             email=parsed_email,
             document_id=document_id,
@@ -358,12 +360,16 @@ class AccessService:
                 )
             )
             security_log.info(
-                "document_invitation_accepted document_id=%s user_id=%s role=%s",
+                "document_invitation_accepted "
+                "document_id=%s user_id=%s role=%s",
                 invitation.document_id,
                 user_id,
                 invitation.role.value,
             )
-            self._notify_access_changed(invitation.document_id, user_id)
+            self._notify_access_changed(
+                invitation.document_id,
+                user_id,
+            )
 
     def revoke(self, owner_id: UUID, document_id: int, user_id: UUID) -> None:
         """Забирає доступ у користувача (FR-042).

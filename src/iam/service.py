@@ -175,9 +175,7 @@ class AuthService:
         """Підключає дію, яку потрібно виконати одразу після реєстрації."""
         self._registration_handler = handler
 
-    def send_invitation(
-        self, email: str, document_id: int, role: str
-    ) -> None:
+    def send_invitation(self, email: str, document_id: int, role: str) -> None:
         """Записує лист-запрошення через налаштований EmailSender (FR-007)."""
         separator = "&" if "?" in self._invitation_page_url else "?"
         link = (
