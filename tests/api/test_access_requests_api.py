@@ -11,6 +11,35 @@ def access_url(document_id: int) -> str:
     return f"{API}/documents/{document_id}/access"
 
 
+def test_unregistered_email_invitation_is_granted_after_registration(
+    client: TestClient,
+) -> None:
+    owner = sign_up(client, "owner@example.com", "Власник")
+    document_id = create_document(client, owner, "Запрошений документ")
+    url = access_url(document_id)
+
+    invited = client.put(
+        url,
+        json={"email": "new-user@example.com", "role": "editor"},
+        headers=owner,
+    )
+    assert invited.status_code == 200
+    assert invited.json()["status"] == "invitation_sent"
+    assert invited.json()["email"] == "new-user@example.com"
+
+    newcomer = sign_up(
+        client,
+        "new-user@example.com",
+        "Новий користувач",
+    )
+    document = client.get(
+        f"{API}/documents/{document_id}",
+        headers=newcomer,
+    )
+    assert document.status_code == 200
+    assert document.json()["my_role"] == "editor"
+
+
 def test_access_denial_request_approval_grants_guest(
     client: TestClient,
 ) -> None:

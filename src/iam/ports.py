@@ -19,6 +19,7 @@ from src.iam.models import (
     AccessRequest,
     AccessRequestStatus,
     DocumentAccess,
+    PendingInvitation,
     Email,
     Session,
     UnlockToken,
@@ -212,6 +213,16 @@ class AccessRepository(Protocol):
 
     def list_for_user(self, user_id: UUID) -> list[DocumentAccess]:
         """Доступи користувача, відсортовані за ``document_id``."""
+        ...
+
+    def create_invitation(self, invitation: PendingInvitation) -> PendingInvitation:
+        """Створює або оновлює очікуване запрошення."""
+        ...
+
+    def consume_invitations(
+        self, email: Email, user_id: UUID
+    ) -> list[PendingInvitation]:
+        """Атомарно повертає й видаляє запрошення для зареєстрованого email."""
         ...
 
     def create_request(self, request: AccessRequest) -> AccessRequest:

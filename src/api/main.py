@@ -192,6 +192,9 @@ def create_app(
         app.state.iam, clock=app_clock, pool=database_pool
     )
     access_service: AccessService = app.state.access
+    app.state.iam.bind_registration_handler(
+        access_service.consume_invitations
+    )
     app.state.lock_manager = LockManager()
     app.state.connections = ConnectionManager()
     # Collab отримує події від документів і IAM (рішення 1).

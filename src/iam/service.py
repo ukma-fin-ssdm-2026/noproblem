@@ -153,6 +153,7 @@ class AuthService:
         lockout_policy: LockoutPolicy,
         session_policy: SessionPolicy,
         unlock_page_url: str,
+        invitation_page_url: str = "http://localhost:3000/invitation",
     ) -> None:
         self._users = users
         self._sessions = sessions
@@ -165,8 +166,34 @@ class AuthService:
         self._lockout_policy = lockout_policy
         self._session_policy = session_policy
         self._unlock_page_url = unlock_page_url
+        self._invitation_page_url = invitation_page_url
+        self._registration_handler = None
         # Хеш випадкового пароля для вирівнювання часу відповіді (login).
         self._dummy_hash = hasher.hash(secrets.token_urlsafe(16))
+
+    def bind_registration_handler(self, handler) -> None:
+        """Підключає дію, яку потрібно виконати одразу після реєстрації."""
+        self._registration_handler = handler
+
+    def send_invitation(
+        self, email: str, document_id: int, role: str
+    ) -> None:
+        """Записує лист-запрошення через налаштований EmailSender (FR-007)."""
+        separator = "&" if "?" in self._invitation_page_url else "?"
+        link = (
+            f"{self._invitation_page_url}{separator}"
+            f"document_id={document_id}&email={email}"
+        )
+        self._email_sender.send(
+            EmailMessage(
+                recipient=email,
+                subject="Запрошення до документа NoteLy",
+                body=(
+                    f"Вас запросили до документа NoteLy з роллю {role}. "
+                    f"Зареєструйтеся або увійдіть за посиланням: {link}"
+                ),
+            )
+        )
 
     # -- Реєстрація (FR-001, FR-002) ---------------------------------------
 
@@ -202,6 +229,8 @@ class AuthService:
             created_at=self._clock.now(),
         )
         self._users.add(user)
+        if self._registration_handler is not None:
+            self._registration_handler(str(parsed_email), user.id)
         security_log.info("user_registered user_id=%s", user.id)
         return AuthResult(
             user=UserView.from_user(user), session=self._issue_session(user)

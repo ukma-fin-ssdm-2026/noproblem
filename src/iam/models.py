@@ -321,6 +321,16 @@ class DocumentAccess:
         return action in ROLE_PERMISSIONS[self.role]
 
 
+@dataclass(frozen=True)
+class PendingInvitation:
+    """Очікуване запрошення за email до документа (FR-007)."""
+
+    email: Email
+    document_id: int
+    role: Role
+    created_at: datetime
+
+
 class AccessRequestType(str, Enum):
     """Тип запиту на зміну доступу."""
 
