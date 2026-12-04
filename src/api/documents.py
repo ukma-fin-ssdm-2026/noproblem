@@ -444,6 +444,44 @@ VERSION_ERROR_RESPONSES = {
     },
 }
 
+VERSION_LIST_EXAMPLE = {
+    "versions": [
+        {
+            "id": 42,
+            "created_at": "2026-12-03T12:00:00Z",
+            "author": {
+                "id": "123e4567-e89b-12d3-a456-426614174000",
+                "name": "Ольга",
+            },
+            "paragraph_count": 1,
+        }
+    ],
+    "pagination": {
+        "limit": 20,
+        "offset": 0,
+        "total": 1,
+        "has_more": False,
+    },
+}
+
+VERSION_PREVIEW_EXAMPLE = {
+    **VERSION_LIST_EXAMPLE["versions"][0],
+    "paragraphs": [
+        {
+            "position": 0,
+            "content": "Приклад тексту.",
+            "format_type": "normal",
+            "inline_formats": [],
+        }
+    ],
+}
+
+VERSION_RESTORE_EXAMPLE = {
+    "restored_from_version_id": 42,
+    "new_version_id": 43,
+    "created_at": "2026-12-03T12:05:00Z",
+}
+
 DOCUMENT_PATH_ID = Path(
     gt=0,
     description="Додатний ідентифікатор документа.",
@@ -822,7 +860,10 @@ def read_document(
     ),
     response_description="Метадані версій та пагінація.",
     responses={
-        status.HTTP_200_OK: {"description": "Історію версій отримано."},
+        status.HTTP_200_OK: {
+            "description": "Історію версій отримано.",
+            "content": {"application/json": {"example": VERSION_LIST_EXAMPLE}},
+        },
         **VERSION_ERROR_RESPONSES,
     },
 )
@@ -866,7 +907,12 @@ def list_document_versions(
     ),
     response_description="Метадані й абзаци знімка.",
     responses={
-        status.HTTP_200_OK: {"description": "Версію отримано."},
+        status.HTTP_200_OK: {
+            "description": "Версію отримано.",
+            "content": {
+                "application/json": {"example": VERSION_PREVIEW_EXAMPLE}
+            },
+        },
         **VERSION_ERROR_RESPONSES,
     },
 )
@@ -903,7 +949,12 @@ def read_document_version(
     ),
     response_description="Ідентифікатори джерельної та створеної версії.",
     responses={
-        status.HTTP_200_OK: {"description": "Версію документа відновлено."},
+        status.HTTP_200_OK: {
+            "description": "Версію документа відновлено.",
+            "content": {
+                "application/json": {"example": VERSION_RESTORE_EXAMPLE}
+            },
+        },
         status.HTTP_409_CONFLICT: {
             "model": ApiError,
             "description": (

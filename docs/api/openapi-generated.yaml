@@ -448,6 +448,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DocumentVersionsResponse'
+              example:
+                versions:
+                - id: 42
+                  created_at: '2026-12-03T12:00:00Z'
+                  author:
+                    id: 123e4567-e89b-12d3-a456-426614174000
+                    name: Ольга
+                  paragraph_count: 1
+                pagination:
+                  limit: 20
+                  offset: 0
+                  total: 1
+                  has_more: false
         '401':
           description: 'Не автентифіковано: відсутній або недійсний токен.'
           content:
@@ -518,6 +531,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DocumentVersionResponse'
+              example:
+                id: 42
+                created_at: '2026-12-03T12:00:00Z'
+                author:
+                  id: 123e4567-e89b-12d3-a456-426614174000
+                  name: Ольга
+                paragraph_count: 1
+                paragraphs:
+                - position: 0
+                  content: Приклад тексту.
+                  format_type: normal
+                  inline_formats: []
         '401':
           description: 'Не автентифіковано: відсутній або недійсний токен.'
           content:
@@ -592,6 +617,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DocumentVersionRestoreResponse'
+              example:
+                restored_from_version_id: 42
+                new_version_id: 43
+                created_at: '2026-12-03T12:05:00Z'
         '409':
           description: Документ редагується або має блокування; змін не застосовано.
           content:
@@ -1058,7 +1087,8 @@ paths:
       - auth
       summary: Зареєструватися
       description: Створює обліковий запис і одразу відкриває сесію (FR-001, FR-002,
-        US-003). Email нормалізується до нижнього регістру.
+        US-003). Email нормалізується до нижнього регістру. З однієї IP-адреси дозволено
+        10 запитів за останні 60 секунд.
       operationId: register_api_v1_auth_register_post
       requestBody:
         content:
@@ -1089,6 +1119,20 @@ paths:
                 $ref: '#/components/schemas/ApiError'
               example:
                 detail: Пароль має містити щонайменше 8 символів.
+        '429':
+          description: 'Перевищено ліміт: 10 запитів з однієї IP-адреси за ковзні
+            60 секунд.'
+          headers:
+            Retry-After:
+              description: Секунд до наступної дозволеної спроби.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                detail: Забагато запитів. Спробуйте пізніше.
   /api/v1/auth/login:
     post:
       tags:
@@ -1097,7 +1141,7 @@ paths:
       description: Перевіряє email і пароль та створює сесію (FR-003). Помилка не
         уточнює, яке поле неправильне (FR-004). Після 5 невдалих спроб поспіль вхід
         блокується на 15 хвилин, а на email надсилається посилання для розблокування
-        (FR-005).
+        (FR-005). З однієї IP-адреси дозволено 10 запитів за останні 60 секунд.
       operationId: login_api_v1_auth_login_post
       requestBody:
         content:
@@ -1143,6 +1187,20 @@ paths:
                 $ref: '#/components/schemas/ApiError'
               example:
                 detail: Некоректні вхідні дані.
+        '429':
+          description: 'Перевищено ліміт: 10 запитів з однієї IP-адреси за ковзні
+            60 секунд.'
+          headers:
+            Retry-After:
+              description: Секунд до наступної дозволеної спроби.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                detail: Забагато запитів. Спробуйте пізніше.
   /api/v1/auth/logout:
     post:
       tags:
@@ -1431,6 +1489,11 @@ paths:
               - $ref: '#/components/schemas/AccessRequestPayload'
               - type: 'null'
               title: Payload
+            examples:
+              editor_role_request:
+                summary: Запит гостя на роль Editor
+                value:
+                  request_type: role
       responses:
         '201':
           description: Successful Response

@@ -30,10 +30,30 @@ from src.api.common import (
     VALIDATION_ERROR_RESPONSE,
     error_response,
 )
+from src.api.rate_limit import (
+    AUTH_RATE_LIMIT_REQUESTS,
+    AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    RATE_LIMIT_DETAIL,
+)
 from src.api.security import AuthContext, get_iam, require_auth, require_user
 from src.iam import AuthService, UserView
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+RATE_LIMITED_RESPONSE = {
+    **error_response(
+        "Перевищено ліміт: "
+        f"{AUTH_RATE_LIMIT_REQUESTS} запитів з однієї IP-адреси за ковзні "
+        f"{AUTH_RATE_LIMIT_WINDOW_SECONDS} секунд.",
+        RATE_LIMIT_DETAIL,
+    ),
+    "headers": {
+        "Retry-After": {
+            "description": "Секунд до наступної дозволеної спроби.",
+            "schema": {"type": "integer"},
+        }
+    },
+}
 
 
 @router.post(
@@ -43,7 +63,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
     summary="Зареєструватися",
     description=(
         "Створює обліковий запис і одразу відкриває сесію (FR-001, "
-        "FR-002, US-003). Email нормалізується до нижнього регістру."
+        "FR-002, US-003). Email нормалізується до нижнього регістру. "
+        f"З однієї IP-адреси дозволено {AUTH_RATE_LIMIT_REQUESTS} запитів "
+        f"за останні {AUTH_RATE_LIMIT_WINDOW_SECONDS} секунд."
     ),
     response_description="Новий користувач і токен сесії.",
     responses={
@@ -56,6 +78,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
             "Некоректний email, ім'я або пароль коротший за 8 символів.",
             "Пароль має містити щонайменше 8 символів.",
         ),
+        status.HTTP_429_TOO_MANY_REQUESTS: RATE_LIMITED_RESPONSE,
     },
 )
 def register(
@@ -74,7 +97,9 @@ def register(
         "Перевіряє email і пароль та створює сесію (FR-003). Помилка "
         "не уточнює, яке поле неправильне (FR-004). Після 5 невдалих "
         "спроб поспіль вхід блокується на 15 хвилин, а на email "
-        "надсилається посилання для розблокування (FR-005)."
+        "надсилається посилання для розблокування (FR-005). З однієї "
+        f"IP-адреси дозволено {AUTH_RATE_LIMIT_REQUESTS} запитів за "
+        f"останні {AUTH_RATE_LIMIT_WINDOW_SECONDS} секунд."
     ),
     response_description="Користувач і токен нової сесії.",
     responses={
@@ -96,6 +121,7 @@ def register(
             },
         },
         status.HTTP_422_UNPROCESSABLE_CONTENT: VALIDATION_ERROR_RESPONSE,
+        status.HTTP_429_TOO_MANY_REQUESTS: RATE_LIMITED_RESPONSE,
     },
 )
 def login(
