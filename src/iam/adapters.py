@@ -245,10 +245,6 @@ class LoggingEmailSender:
         # рівень INFO не видно в консолі uvicorn без налаштування.
         email_logger.warning(
             "DEV EMAIL (лист не надіслано, SMTP не налаштовано) "
-            "recipient=%s subject=%s body=%s",
-            message.recipient,
-            message.subject,
-            message.body,
         )
 
 
