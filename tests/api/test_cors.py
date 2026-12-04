@@ -57,6 +57,28 @@ def test_cors_exposes_lockout_retry_after_header(
     assert response.headers["access-control-expose-headers"] == "Retry-After"
 
 
+def test_cors_exposes_rate_limit_retry_after_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(main, "load_env_file", lambda: False)
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000")
+    client = TestClient(main.create_app())
+    headers = {"Origin": "http://localhost:3000"}
+
+    for _ in range(10):
+        response = client.post("/api/v1/auth/login", json={}, headers=headers)
+        assert response.status_code == 422
+
+    response = client.post("/api/v1/auth/login", json={}, headers=headers)
+
+    assert response.status_code == 429
+    assert response.headers["access-control-allow-origin"] == (
+        "http://localhost:3000"
+    )
+    assert response.headers["access-control-expose-headers"] == "Retry-After"
+    assert response.headers["Retry-After"]
+
+
 def test_cors_rejects_unconfigured_origin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

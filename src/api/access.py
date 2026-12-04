@@ -217,6 +217,20 @@ def change_access_mode(
         ),
         status.HTTP_422_UNPROCESSABLE_CONTENT: VALIDATION_ERROR_RESPONSE,
     },
+    openapi_extra={
+        "requestBody": {
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "editor_role_request": {
+                            "summary": "Запит гостя на роль Editor",
+                            "value": {"request_type": "role"},
+                        }
+                    }
+                }
+            }
+        }
+    },
 )
 def request_document_access(
     document_id: DocumentId,

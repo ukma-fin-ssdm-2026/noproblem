@@ -30,6 +30,12 @@ from src.api.common import ApiError
 from src.api.documents import register_document_error_handlers
 from src.api.documents import router as documents_router
 from src.api.metrics import install_metrics
+from src.api.rate_limit import (
+    AUTH_RATE_LIMIT_REQUESTS,
+    AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    AuthRateLimitMiddleware,
+    InMemoryRateLimiter,
+)
 from src.api.search import (
     register_search_error_handlers,
 )
@@ -153,6 +159,13 @@ def create_app(
     ]
     if any("*" in origin for origin in cors_allowed_origins):
         raise ValueError("CORS_ALLOWED_ORIGINS не може містити wildcard.")
+    app.add_middleware(
+        AuthRateLimitMiddleware,
+        limiter=InMemoryRateLimiter(
+            limit=AUTH_RATE_LIMIT_REQUESTS,
+            window_seconds=AUTH_RATE_LIMIT_WINDOW_SECONDS,
+        ),
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allowed_origins,
