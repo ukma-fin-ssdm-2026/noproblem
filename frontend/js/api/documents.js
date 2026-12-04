@@ -166,6 +166,20 @@ export function shareDocument(documentId, email, role) {
 }
 
 /**
+ * Changes the document access mode; only the owner can do this.
+ * @param {number} documentId
+ * @param {"restricted"|"link"} mode
+ * @returns {Promise<{mode: "restricted"|"link"}>}
+ */
+export function changeAccessMode(documentId, mode) {
+  return request(`/documents/${documentId}/access/mode`, {
+    method: "PUT",
+    body: { mode },
+    authenticated: true,
+  });
+}
+
+/**
  * Revokes a member's access.
  * @param {number} documentId
  * @param {string} userId
