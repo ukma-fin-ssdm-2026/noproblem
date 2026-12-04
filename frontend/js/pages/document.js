@@ -5,14 +5,17 @@ import {
   deleteParagraph,
   getDocument,
   getDocumentMembers,
+  getVersion,
   listAccessRequests,
   listMyAccessRequests,
   listParagraphs,
+  listVersions,
   moveDocumentToTrash,
   renameDocument,
   rejectAccessRequest,
   requestAccess,
   revokeAccess,
+  restoreVersion,
   shareDocument,
   updateParagraph,
 } from "../api/documents.js";
@@ -101,6 +104,21 @@ const elements = {
   deleteParagraphConfirm: document.querySelector("#delete-paragraph-confirm"),
   shareButton: document.querySelector("#share-button"),
   shareDialog: document.querySelector("#share-dialog"),
+  historyButton: document.querySelector("#history-button"),
+  historyDialog: document.querySelector("#history-dialog"),
+  historyListLoading: document.querySelector("#history-list-loading"),
+  historyListError: document.querySelector("#history-list-error"),
+  historyListErrorMessage: document.querySelector("#history-list-error-message"),
+  historyListRetry: document.querySelector("#history-list-retry"),
+  historyListEmpty: document.querySelector("#history-list-empty"),
+  historyVersionsList: document.querySelector("#history-versions-list"),
+  historyLoadMore: document.querySelector("#history-load-more"),
+  historyPreview: document.querySelector("#history-preview"),
+  historyPreviewBack: document.querySelector("#history-preview-back"),
+  historyPreviewTitle: document.querySelector("#history-preview-title"),
+  historyPreviewParagraphs: document.querySelector("#history-preview-paragraphs"),
+  historyRestoreError: document.querySelector("#history-restore-error"),
+  historyRestore: document.querySelector("#history-restore"),
   shareAddForm: document.querySelector("#share-add-form"),
   shareEmail: document.querySelector("#share-email"),
   shareEmailError: document.querySelector("#share-email-error"),
@@ -134,6 +152,9 @@ const elements = {
   shareRequestsList: document.querySelector("#share-requests-list"),
 };
 
+let historyOffset = 0;
+let historyHasMore = false;
+let historyPreviewVersionId = null;
 let currentDocument = null;
 let currentRole = null;
 let currentUserEmail = null;
@@ -246,6 +267,12 @@ elements.retrySave.addEventListener("click", () => saveQueue.retry());
 elements.trashDocument.addEventListener("click", openTrashDialog);
 elements.trashConfirm.addEventListener("click", confirmMoveToTrash);
 elements.deleteParagraphConfirm.addEventListener("click", confirmDeleteParagraph);
+elements.historyButton.addEventListener("click", openHistoryDialog);
+elements.historyListRetry.addEventListener("click", () => loadHistoryPage(true));
+elements.historyLoadMore.addEventListener("click", () => loadHistoryPage(false));
+elements.historyVersionsList.addEventListener("click", onHistoryVersionClick);
+elements.historyPreviewBack.addEventListener("click", showHistoryList);
+elements.historyRestore.addEventListener("click", confirmRestoreVersion);
 elements.requestAccessButton.addEventListener("click", sendAccessRequest);
 elements.retryAccessRequest.addEventListener("click", sendAccessRequest);
 elements.retryAccessState.addEventListener("click", refreshMyAccessState);
@@ -2644,6 +2671,121 @@ function applyParagraphFormat(article, textarea, formatType, orderedNumber) {
 
   if (format === "bullet" || format === "ordered") {
     article.insertBefore(marker, textarea.parentElement);
+  }
+}
+
+function openHistoryDialog() {
+  showHistoryList();
+  elements.historyDialog.showModal();
+  void loadHistoryPage(true);
+}
+
+async function loadHistoryPage(reset) {
+  elements.historyListError.hidden = true;
+  elements.historyListLoading.hidden = false;
+  if (reset) {
+    historyOffset = 0;
+    elements.historyVersionsList.replaceChildren();
+  }
+  try {
+    const page = await listVersions(documentId, { offset: historyOffset });
+    historyOffset = page.pagination.offset + page.versions.length;
+    historyHasMore = page.pagination.has_more;
+    renderHistoryVersions(page.versions, !reset);
+    elements.historyListEmpty.hidden = page.pagination.total !== 0;
+    elements.historyLoadMore.hidden = !historyHasMore;
+  } catch (error) {
+    elements.historyListErrorMessage.textContent =
+      error instanceof ApiError ? error.message : "Не вдалося завантажити історію.";
+    elements.historyListError.hidden = false;
+  } finally {
+    elements.historyListLoading.hidden = true;
+  }
+}
+
+function renderHistoryVersions(versions, append) {
+  const fragment = document.createDocumentFragment();
+  for (const version of versions) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "history-version-row";
+    row.dataset.versionId = String(version.id);
+    const date = document.createElement("span");
+    date.textContent = new Intl.DateTimeFormat("uk-UA", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(version.created_at));
+    const author = document.createElement("span");
+    author.textContent = version.author?.name ?? "Невідомий автор";
+    row.append(date, author);
+    fragment.append(row);
+  }
+  if (append) {
+    elements.historyVersionsList.append(fragment);
+  } else {
+    elements.historyVersionsList.replaceChildren(fragment);
+  }
+}
+
+async function onHistoryVersionClick(event) {
+  const row = event.target.closest("[data-version-id]");
+  if (!row) {
+    return;
+  }
+  const versionId = Number(row.dataset.versionId);
+  historyPreviewVersionId = versionId;
+  try {
+    const version = await getVersion(documentId, versionId);
+    elements.historyPreviewTitle.textContent = `Версія від ${new Intl.DateTimeFormat("uk-UA", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(version.created_at))}`;
+    const fragment = document.createDocumentFragment();
+    for (const paragraph of version.paragraphs) {
+      const p = document.createElement("p");
+      p.className = `history-preview__paragraph ${paragraphFormatClassName(normalizeParagraphFormat(paragraph.format_type))}`;
+      p.textContent = paragraph.content;
+      fragment.append(p);
+    }
+    elements.historyPreviewParagraphs.replaceChildren(fragment);
+    elements.historyRestore.disabled = !canEdit;
+    elements.historyRestoreError.hidden = true;
+    elements.historyVersionsList.hidden = true;
+    elements.historyLoadMore.hidden = true;
+    elements.historyPreview.hidden = false;
+  } catch (error) {
+    showToast(errorMessage(error, "Не вдалося завантажити версію."), true);
+  }
+}
+
+function showHistoryList() {
+  elements.historyPreview.hidden = true;
+  elements.historyVersionsList.hidden = false;
+  elements.historyLoadMore.hidden = !historyHasMore;
+  historyPreviewVersionId = null;
+}
+
+async function confirmRestoreVersion() {
+  if (!canEdit || historyPreviewVersionId === null) {
+    return;
+  }
+  elements.historyRestore.disabled = true;
+  elements.historyRestore.classList.add("button--loading");
+  elements.historyRestoreError.hidden = true;
+  try {
+    await restoreVersion(documentId, historyPreviewVersionId);
+    elements.historyDialog.close();
+    await reloadParagraphs();
+    showToast("Документ відновлено до вибраної версії.");
+  } catch (error) {
+    elements.historyRestoreError.textContent =
+      error instanceof ApiError && error.status === 409
+        ? "Хтось зараз редагує документ. Спробуйте, коли блокування знято."
+        : errorMessage(error, "Не вдалося відновити версію.");
+    elements.historyRestoreError.hidden = false;
+  } finally {
+    elements.historyRestore.disabled = false;
+    elements.historyRestore.classList.remove("button--loading");
   }
 }
 
