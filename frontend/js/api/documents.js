@@ -262,6 +262,19 @@ export function requestAccess(documentId) {
 }
 
 /**
+ * Asks the owner to promote the current Guest to Editor.
+ * @param {number} documentId
+ * @returns {Promise<AccessRequest>}
+ */
+export function requestEditorRole(documentId) {
+  return request(`/documents/${documentId}/access/requests`, {
+    method: "POST",
+    body: { request_type: "role" },
+    authenticated: true,
+  });
+}
+
+/**
  * Lists the current user's requests for a document.
  * @param {number} documentId
  * @returns {Promise<{requests: AccessRequest[]}>}

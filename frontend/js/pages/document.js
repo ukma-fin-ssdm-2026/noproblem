@@ -15,6 +15,7 @@ import {
   renameDocument,
   rejectAccessRequest,
   requestAccess,
+  requestEditorRole,
   revokeAccess,
   restoreVersion,
   shareDocument,
@@ -90,6 +91,7 @@ const elements = {
   returnToDocuments: document.querySelector("#return-to-documents"),
   readonlyBanner: document.querySelector("#readonly-banner"),
   readonlyMessage: document.querySelector("#readonly-message"),
+  requestRole: document.querySelector("#request-role"),
   accessDetails: document.querySelector("#document-access-details"),
   saveStatus: document.querySelector("#save-status"),
   saveStatusText: document.querySelector("#save-status-text"),
@@ -278,6 +280,7 @@ elements.historyVersionsList.addEventListener("click", onHistoryVersionClick);
 elements.historyPreviewBack.addEventListener("click", showHistoryList);
 elements.historyRestore.addEventListener("click", confirmRestoreVersion);
 elements.requestAccessButton.addEventListener("click", sendAccessRequest);
+elements.requestRole.addEventListener("click", sendEditorRoleRequest);
 elements.retryAccessRequest.addEventListener("click", sendAccessRequest);
 elements.retryAccessState.addEventListener("click", refreshMyAccessState);
 elements.openAccessDocument.addEventListener("click", () => {
@@ -411,7 +414,10 @@ async function loadDocument(user) {
     currentRole = access.role;
     canEdit = currentRole === "owner" || currentRole === "editor";
     renderDocument(documentInfo, paragraphResponse.paragraphs, access.members);
-    if (!canEdit) {
+    if (currentRole === "guest") {
+      setReadOnly("Ви переглядаєте документ як гість: редагування вимкнене.");
+      void loadEditorRoleState();
+    } else if (!canEdit) {
       setReadOnly(
         "Режим читання: роль поточного користувача недоступна через API. Редагування вимкнене.",
       );
@@ -594,6 +600,74 @@ async function sendAccessRequest() {
       button.disabled = false;
       button.classList.remove("button--loading");
     });
+  }
+}
+
+const EDITOR_ROLE_STATES = {
+  requestable: {
+    message: "Ви переглядаєте документ як гість: редагування вимкнене.",
+    button: "Запросити роль редактора",
+    disabled: false,
+  },
+  pending: {
+    message: "Запит на роль редактора надіслано. Після схвалення власником оновіть сторінку.",
+    button: "Запит очікує рішення",
+    disabled: true,
+  },
+  rejected: {
+    message: "Власник відхилив запит на роль редактора. Документ лишається доступним лише для читання.",
+    button: "Запросити ще раз",
+    disabled: false,
+  },
+};
+
+function renderEditorRoleState(state) {
+  const viewState = EDITOR_ROLE_STATES[state] ?? EDITOR_ROLE_STATES.requestable;
+  elements.readonlyMessage.textContent = viewState.message;
+  elements.requestRole.textContent = viewState.button;
+  elements.requestRole.disabled = viewState.disabled;
+  elements.requestRole.hidden = currentRole !== "guest";
+}
+
+async function loadEditorRoleState() {
+  renderEditorRoleState("requestable");
+  try {
+    const response = await listMyAccessRequests(documentId);
+    const latest = response.requests
+      .filter((request) => request.request_type === "role")
+      .reduce(
+        (found, request) =>
+          !found || request.created_at > found.created_at ? request : found,
+        null,
+      );
+    if (latest?.status === "pending" || latest?.status === "rejected") {
+      renderEditorRoleState(latest.status);
+    }
+  } catch {
+    // Стан запиту не критичний: кнопка лишається доступною, сервер не дасть дубль.
+  }
+}
+
+async function sendEditorRoleRequest() {
+  if (currentRole !== "guest" || elements.requestRole.disabled) {
+    return;
+  }
+  elements.requestRole.disabled = true;
+  elements.requestRole.classList.add("button--loading");
+  try {
+    await requestEditorRole(documentId);
+    renderEditorRoleState("pending");
+    showToast("Запит на роль редактора надіслано власнику.");
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      await loadEditorRoleState();
+      showToast("Запит уже очікує розгляду або роль уже змінено. Оновіть сторінку.", true);
+    } else {
+      elements.requestRole.disabled = false;
+      showToast(errorMessage(error, "Не вдалося надіслати запит на роль редактора."), true);
+    }
+  } finally {
+    elements.requestRole.classList.remove("button--loading");
   }
 }
 
