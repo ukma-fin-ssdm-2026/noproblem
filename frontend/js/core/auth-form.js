@@ -223,6 +223,15 @@ function renderAuthError(error, controls) {
     name?.focus();
     return;
   }
+  if (error.status === 429) {
+    showGlobalError(
+      globalError,
+      error.retryAfterSeconds
+        ? `Забагато спроб. Спробуйте через ${error.retryAfterSeconds} с.`
+        : error.message,
+    );
+    return;
+  }
   if (error.status === 423) {
     const waitSeconds = Math.min(
       error.retryAfterSeconds ?? DEFAULT_LOCK_SECONDS,
