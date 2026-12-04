@@ -1,5 +1,6 @@
 import {
   approveAccessRequest,
+  changeAccessMode,
   createDocument,
   createParagraph,
   deleteParagraph,
@@ -134,6 +135,7 @@ const elements = {
   revokeError: document.querySelector("#revoke-access-error"),
   revokeErrorMessage: document.querySelector("#revoke-access-error-message"),
   revokeConfirm: document.querySelector("#revoke-access-confirm"),
+  shareAccessMode: document.querySelector("#share-access-mode"),
   shareAccessTitle: document.querySelector("#share-access-title"),
   shareAccessDescription: document.querySelector("#share-access-description"),
   shareAccessLink: document.querySelector("#share-access-link"),
@@ -156,6 +158,8 @@ let historyOffset = 0;
 let historyHasMore = false;
 let historyPreviewVersionId = null;
 let currentDocument = null;
+let currentOwnerName = null;
+let accessModePending = false;
 let currentRole = null;
 let currentUserEmail = null;
 let currentMembers = null;
@@ -351,6 +355,7 @@ elements.revokeDialog.addEventListener("close", () => {
   }
 });
 elements.copyShareLink.addEventListener("click", copyDocumentLink);
+elements.shareAccessMode.addEventListener("change", onAccessModeChange);
 elements.shareDialog.addEventListener("click", (event) => {
   if (event.target === elements.shareDialog) {
     elements.shareDialog.close();
@@ -613,9 +618,8 @@ function renderDocument(documentInfo, paragraphs, members) {
   elements.documentTitle.value = documentInfo.title;
   elements.documentTitle.readOnly = !canEdit;
   elements.toolbarSubtitle.textContent = currentRole ? roleLabel(currentRole) : "Лише читання";
-  elements.accessDetails.textContent = currentRole
-    ? `Власник: ${owner?.name ?? "невідомий"} · ${accessModeLabel(documentInfo.access_mode)}.`
-    : "Роль поточного користувача не повертається API.";
+  currentOwnerName = owner?.name ?? null;
+  renderAccessDetails(documentInfo.access_mode);
   elements.actions.hidden = currentRole !== "owner";
   elements.trashDocument.disabled = currentRole !== "owner";
   elements.shareButton.disabled = currentRole !== "owner";
@@ -2799,11 +2803,7 @@ function openShareDialog() {
   updateShareEmailState();
   renderShareMembers(currentMembers);
   activateShareTab("members");
-  const restricted = currentDocument.access_mode !== "link";
-  elements.shareAccessTitle.textContent = restricted ? "Обмежений" : "За посиланням";
-  elements.shareAccessDescription.textContent = restricted
-    ? "Документ бачать лише додані учасники. Посилання саме по собі не надає доступу."
-    : "За посиланням потрібна автентифікація. Після входу користувач отримує роль «Гість» — лише читання.";
+  renderShareAccessMode(currentDocument.access_mode);
   elements.shareAccessLink.textContent = location.href;
   elements.shareDialog.showModal();
   elements.shareEmail.focus();
@@ -3284,6 +3284,55 @@ async function confirmRevokeAccess() {
     elements.revokeDialog
       .querySelector("[data-dialog-close='revoke-access-dialog']")
       .disabled = false;
+  }
+}
+
+function renderAccessDetails(mode) {
+  elements.accessDetails.textContent = currentRole
+    ? `Власник: ${currentOwnerName ?? "невідомий"} · ${accessModeLabel(mode)}.`
+    : "Роль поточного користувача не повертається API.";
+}
+
+function renderShareAccessMode(mode) {
+  const restricted = mode !== "link";
+  elements.shareAccessMode.value = restricted ? "restricted" : "link";
+  elements.shareAccessTitle.textContent = restricted ? "Обмежений" : "За посиланням";
+  elements.shareAccessDescription.textContent = restricted
+    ? "Документ бачать лише додані учасники. Посилання саме по собі не надає доступу."
+    : "За посиланням потрібна автентифікація. Після входу користувач отримує роль «Гість» — лише читання.";
+}
+
+async function onAccessModeChange() {
+  if (currentRole !== "owner" || accessModePending) {
+    return;
+  }
+  const previousMode = currentDocument.access_mode === "link" ? "link" : "restricted";
+  const nextMode = elements.shareAccessMode.value;
+  if (nextMode === previousMode) {
+    return;
+  }
+  accessModePending = true;
+  elements.shareAccessMode.disabled = true;
+  try {
+    const response = await changeAccessMode(documentId, nextMode);
+    currentDocument = { ...currentDocument, access_mode: response.mode };
+    renderShareAccessMode(response.mode);
+    renderAccessDetails(response.mode);
+    showToast(
+      response.mode === "link"
+        ? "Тепер документ доступний за посиланням."
+        : "Тепер документ бачать лише додані учасники.",
+    );
+  } catch (error) {
+    renderShareAccessMode(previousMode);
+    if (error instanceof ApiError && error.status === 403) {
+      showToast("Змінювати режим доступу може лише власник.", true);
+    } else {
+      showToast(errorMessage(error, "Не вдалося змінити режим доступу."), true);
+    }
+  } finally {
+    accessModePending = false;
+    elements.shareAccessMode.disabled = false;
   }
 }
 

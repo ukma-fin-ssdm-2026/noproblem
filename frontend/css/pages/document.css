@@ -532,16 +532,10 @@
 }
 
 .share-access__mode {
-  display: grid;
-  width: var(--control-height-small);
+  width: auto;
+  min-width: 11rem;
   height: var(--control-height-small);
-  place-items: center;
-  padding: var(--space-0);
-  border: 0;
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: not-allowed;
+  font-size: var(--font-size-caption);
 }
 
 .share-access__description {

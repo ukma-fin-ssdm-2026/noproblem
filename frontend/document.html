@@ -238,9 +238,10 @@
               <img src="assets/icon-lock.svg" width="18" height="18" alt="">
               <h3 class="share-dialog__section-title" id="share-access-title">Обмежений</h3>
             </div>
-            <button class="share-access__mode" type="button" disabled aria-label="Перемикання режиму доступу недоступне">
-              <img src="assets/icon-chevron-down.svg" width="18" height="18" alt="">
-            </button>
+            <select class="field__control share-access__mode" id="share-access-mode" aria-label="Режим доступу">
+              <option value="restricted">Обмежений</option>
+              <option value="link">За посиланням</option>
+            </select>
           </div>
           <p class="share-access__description" id="share-access-description">Доступ маєте лише ви. Посиланням користуватися не можна.</p>
           <div class="share-access__link-row">
