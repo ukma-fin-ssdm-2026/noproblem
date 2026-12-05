@@ -15,7 +15,16 @@ import { getDocument, listDocuments } from "../api/documents.js";
 import { ApiError } from "../api/client.js";
 import { requireAuthenticatedUser } from "../core/guard.js";
 import { DateTimeField } from "../core/date-time-field.js";
-import { setProfile, setupLogout, showToast } from "../core/app-shell.js";
+import {
+  mountAppProfile,
+  mountAppSidebar,
+  setProfile,
+  setupLogout,
+  showToast,
+} from "../core/app-shell.js";
+
+mountAppSidebar("calendar");
+mountAppProfile();
 
 const elements = {
   announcement: document.querySelector("#calendar-announcement"),

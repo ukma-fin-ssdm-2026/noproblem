@@ -50,7 +50,16 @@ import {
 } from "../core/paragraph-format.mjs";
 import { ParagraphLocks } from "../core/paragraph-locks.js";
 import { CollabCursors } from "../core/collab-cursors.js";
-import { setProfile, setupLogout, showToast } from "../core/app-shell.js";
+import {
+  mountAppProfile,
+  mountAppSidebar,
+  setProfile,
+  setupLogout,
+  showToast,
+} from "../core/app-shell.js";
+
+mountAppSidebar("documents");
+mountAppProfile();
 import { requireAuthenticatedUser } from "../core/guard.js";
 import { CollabClient } from "../core/collab-client.js";
 import { clearSession } from "../core/session.js";
