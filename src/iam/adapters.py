@@ -34,6 +34,7 @@ from src.iam.models import (
     AccessRequestType,
     DocumentAccess,
     Email,
+    PendingInvitation,
     Role,
     Session,
     UnlockToken,
@@ -254,6 +255,7 @@ class InMemoryAccessRepository:
         self._lock = threading.Lock()
         self._by_key: dict[tuple[int, UUID], DocumentAccess] = {}
         self._requests: dict[UUID, AccessRequest] = {}
+        self._invitations: dict[tuple[str, int], PendingInvitation] = {}
 
     def get(self, document_id: int, user_id: UUID) -> DocumentAccess | None:
         with self._lock:
@@ -293,6 +295,31 @@ class InMemoryAccessRepository:
                 ),
                 key=lambda access: access.document_id,
             )
+
+    def create_invitation(
+        self, invitation: PendingInvitation
+    ) -> PendingInvitation:
+        with self._lock:
+            key = (invitation.email.value, invitation.document_id)
+            self._invitations[key] = invitation
+            return invitation
+
+    def consume_invitations(
+        self, email: Email, user_id: UUID
+    ) -> list[PendingInvitation]:
+        with self._lock:
+            invitations = [
+                invitation
+                for (
+                    invitation_email,
+                    _,
+                ), invitation in self._invitations.items()
+                if invitation_email == email.value
+            ]
+            for invitation in invitations:
+                key = (invitation.email.value, invitation.document_id)
+                del self._invitations[key]
+            return invitations
 
     def create_request(self, request: AccessRequest) -> AccessRequest:
         with self._lock:

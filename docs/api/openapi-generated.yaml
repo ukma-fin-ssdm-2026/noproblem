@@ -1361,7 +1361,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/MemberResponse'
+                anyOf:
+                - $ref: '#/components/schemas/MemberResponse'
+                - $ref: '#/components/schemas/PendingInvitationResponse'
+                title: Response Share Document Api V1 Documents  Document Id  Access
+                  Put
         '401':
           description: 'Не автентифіковано: відсутній або недійсний токен.'
           content:
@@ -3405,6 +3409,28 @@ components:
       - name
       - email
       title: ParticipantResponse
+    PendingInvitationResponse:
+      properties:
+        status:
+          type: string
+          const: invitation_sent
+          title: Status
+          default: invitation_sent
+        email:
+          type: string
+          title: Email
+        document_id:
+          type: integer
+          title: Document Id
+        role:
+          $ref: '#/components/schemas/Role'
+      type: object
+      required:
+      - email
+      - document_id
+      - role
+      title: PendingInvitationResponse
+      description: Очікуване запрошення для незареєстрованого email.
     RegisterRequest:
       properties:
         email:

@@ -22,6 +22,7 @@ from src.api.common import (
 from src.api.security import get_access, get_iam, require_user
 from src.documents.models import AccessMode
 from src.iam import AccessService, AuthService, Member, Role, UserView
+from src.iam.ports import EmailDeliveryError
 from src.iam.models import (
     AccessRequest,
     AccessRequestStatus,
@@ -70,6 +71,15 @@ class MembersResponse(BaseModel):
     """Усі учасники документа, включно з власником."""
 
     members: list[MemberResponse]
+
+
+class PendingInvitationResponse(BaseModel):
+    """Очікуване запрошення для незареєстрованого email."""
+
+    status: Literal["invitation_sent"] = "invitation_sent"
+    email: str
+    document_id: int
+    role: Role
 
 
 class AccessModeRequest(BaseModel):
@@ -384,7 +394,7 @@ def reject_access_request(
 
 @router.put(
     "",
-    response_model=MemberResponse,
+    response_model=MemberResponse | PendingInvitationResponse,
     summary="Поділитися документом або змінити роль",
     description=(
         "Надає зареєстрованому користувачу роль editor або guest (FR-040). "
@@ -410,7 +420,27 @@ def share_document(
     payload: ShareRequest,
     user: UserView = Depends(require_user),
     access: AccessService = Depends(get_access),
-) -> MemberResponse:
+    iam: AuthService = Depends(get_iam),
+) -> MemberResponse | PendingInvitationResponse:
+    if iam.find_user_by_email(payload.email) is None:
+        invitation = access.invite(
+            user.id, document_id, payload.email, Role(payload.role)
+        )
+        try:
+            iam.send_invitation(
+                invitation.email.value,
+                invitation.document_id,
+                invitation.role.value,
+            )
+        except EmailDeliveryError:
+            # Запрошення вже збережене; збій транспортного листа не має
+            # скасувати очікуваний доступ після реєстрації.
+            pass
+        return PendingInvitationResponse(
+            email=invitation.email.value,
+            document_id=invitation.document_id,
+            role=invitation.role,
+        )
     member = access.share(
         user.id, document_id, payload.email, Role(payload.role)
     )

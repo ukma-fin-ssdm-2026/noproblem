@@ -13,6 +13,7 @@
     <link rel="stylesheet" href="css/base.css">
     <link rel="stylesheet" href="css/components.css">
     <link rel="stylesheet" href="css/pages/auth.css">
+    <script type="module" src="js/pages/invitation.js" defer></script>
   </head>
   <body>
     <div class="auth-layout">
@@ -41,16 +42,16 @@
           <div class="auth-invitation" role="note">
             <p class="auth-invitation__title">Продовження за запрошенням</p>
             <p class="auth-invitation__description">Деталі документа не показуються до автентифікації.</p>
-            <p class="auth-invitation__notice">Прийняття запрошень поки не підтримується сервером. Цей екран — лише візуальний макет.</p>
+            <p class="auth-invitation__notice" id="invitation-details">Перейдіть до реєстрації, щоб отримати доступ до документа.</p>
           </div>
-          <button class="button button--primary auth-form__submit" type="button" disabled aria-describedby="invitation-notice">
+          <a class="button button--primary auth-form__submit" id="invitation-register" href="register.html" aria-describedby="invitation-notice">
             Зареєструватися
-          </button>
-          <p class="auth-form__status" id="invitation-notice">Дія недоступна, доки API не підтримуватиме запрошення.</p>
+          </a>
+          <p class="auth-form__status" id="invitation-notice">Після реєстрації запрошення буде прив’язане до документа.</p>
           <hr class="auth-form__divider">
           <p class="auth-switch">
             <span>Уже маєте акаунт?</span>
-            <a href="login.html">Увійти</a>
+            <a id="invitation-login" href="login.html">Увійти</a>
           </p>
         </section>
       </main>

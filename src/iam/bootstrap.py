@@ -46,6 +46,7 @@ from src.iam.service import AuthService
 logger = logging.getLogger(__name__)
 
 DEFAULT_UNLOCK_PAGE_URL = "http://localhost:3000/unlock"
+DEFAULT_INVITATION_PAGE_URL = "http://localhost:3000/invitation.html"
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,7 @@ class IamSettings:
     """
 
     unlock_page_url: str = DEFAULT_UNLOCK_PAGE_URL
+    invitation_page_url: str = DEFAULT_INVITATION_PAGE_URL
     password_policy: PasswordPolicy = field(default_factory=PasswordPolicy)
     lockout_policy: LockoutPolicy = field(default_factory=LockoutPolicy)
     session_policy: SessionPolicy = field(default_factory=SessionPolicy)
@@ -77,7 +79,11 @@ class IamSettings:
         return cls(
             unlock_page_url=os.getenv(
                 "NOTELY_UNLOCK_PAGE_URL", DEFAULT_UNLOCK_PAGE_URL
-            )
+            ),
+            invitation_page_url=os.getenv(
+                "NOTELY_INVITATION_PAGE_URL",
+                DEFAULT_INVITATION_PAGE_URL,
+            ),
         )
 
 
@@ -133,6 +139,7 @@ def build_iam(
         lockout_policy=settings.lockout_policy,
         session_policy=settings.session_policy,
         unlock_page_url=settings.unlock_page_url,
+        invitation_page_url=settings.invitation_page_url,
     )
 
 

@@ -25,6 +25,7 @@ from src.iam.models import (
     DocumentAccess,
     DisplayName,
     Email,
+    PendingInvitation,
     Role,
     Session,
     UnlockToken,
@@ -351,6 +352,51 @@ class PostgresAccessRepository:
                 (user_id,),
             ).fetchall()
         return [_access_from_row(row) for row in rows]
+
+    def create_invitation(
+        self, invitation: PendingInvitation
+    ) -> PendingInvitation:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO pending_invitations (
+                    email, document_id, role, created_at
+                ) VALUES (%s, %s, %s, %s)
+                ON CONFLICT (email, document_id)
+                DO UPDATE SET role = EXCLUDED.role,
+                              created_at = EXCLUDED.created_at
+                """,
+                (
+                    invitation.email.value,
+                    invitation.document_id,
+                    invitation.role.value,
+                    invitation.created_at,
+                ),
+            )
+        return invitation
+
+    def consume_invitations(
+        self, email: Email, user_id: UUID
+    ) -> list[PendingInvitation]:
+        with self._pool.connection() as conn:
+            with conn.transaction():
+                rows = conn.execute(
+                    """
+                    DELETE FROM pending_invitations
+                    WHERE email = %s
+                    RETURNING email, document_id, role, created_at
+                    """,
+                    (email.value,),
+                ).fetchall()
+        return [
+            PendingInvitation(
+                email=Email(row["email"]),
+                document_id=row["document_id"],
+                role=Role(row["role"]),
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
 
     def create_request(self, request: AccessRequest) -> AccessRequest:
         try:

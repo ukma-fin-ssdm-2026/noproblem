@@ -10,6 +10,12 @@ const globalError = document.querySelector("#form-error");
 const submitButton = document.querySelector("#submit-button");
 const passwordToggle = document.querySelector("#password-toggle");
 
+const registrationParams = new URLSearchParams(location.search);
+const invitedEmail = registrationParams.get("email");
+if (invitedEmail && !email.value) {
+  email.value = invitedEmail;
+}
+
 const shouldShowPage = await preparePublicAuthPage(statusRegion);
 if (shouldShowPage) {
   bindAuthForm(

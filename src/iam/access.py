@@ -28,6 +28,8 @@ from src.iam.models import (
     AccessRequestType,
     Action,
     DocumentAccess,
+    Email,
+    PendingInvitation,
     Role,
 )
 from src.iam.ports import AccessEvents, AccessRepository, Clock
@@ -318,6 +320,56 @@ class AccessService:
         )
         self._notify_access_changed(document_id, user.id)
         return Member(user=user, role=role)
+
+    def invite(
+        self, owner_id: UUID, document_id: int, email: str, role: Role
+    ) -> PendingInvitation:
+        """Створює запрошення для незареєстрованого email (FR-007)."""
+        self.check(owner_id, document_id, Action.MANAGE_ACCESS)
+        if role is Role.OWNER:
+            raise OwnerAccessChangeError()
+        parsed_email = Email.parse(email)
+        if self._auth.find_user_by_email(parsed_email.value) is not None:
+            raise RuntimeError(
+                "Зареєстрований користувач має використовувати share."
+            )
+        invitation = PendingInvitation(
+            email=parsed_email,
+            document_id=document_id,
+            role=role,
+            created_at=self._clock.now(),
+        )
+        security_log.info(
+            "document_invitation_created document_id=%s email=%s role=%s",
+            document_id,
+            parsed_email.value,
+            role.value,
+        )
+        return self._access.create_invitation(invitation)
+
+    def consume_invitations(self, email: str, user_id: UUID) -> None:
+        """Після реєстрації перетворює очікувані запрошення на доступи."""
+        parsed_email = Email.parse(email)
+        invitations = self._access.consume_invitations(parsed_email, user_id)
+        for invitation in invitations:
+            self._access.save(
+                DocumentAccess(
+                    document_id=invitation.document_id,
+                    user_id=user_id,
+                    role=invitation.role,
+                )
+            )
+            security_log.info(
+                "document_invitation_accepted "
+                "document_id=%s user_id=%s role=%s",
+                invitation.document_id,
+                user_id,
+                invitation.role.value,
+            )
+            self._notify_access_changed(
+                invitation.document_id,
+                user_id,
+            )
 
     def revoke(self, owner_id: UUID, document_id: int, user_id: UUID) -> None:
         """Забирає доступ у користувача (FR-042).
