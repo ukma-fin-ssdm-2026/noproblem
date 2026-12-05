@@ -36,15 +36,22 @@
 * user_id — FK → User
 * expires_at
 
+**pending_invitations (PendingInvitation)**
+* email — нормалізований email запрошеного, частина складеного PK
+* document_id — частина складеного PK; очікуваний документ
+* role — `editor` або `guest`
+* created_at
+
 **Document**
 * id — PK
-* owner_id — FK → User
 * title
 * access_mode
-* is_deleted
 * deleted_at
 * created_at
 * updated_at
+
+Власник документа не є окремим стовпцем: він записується в
+`DocumentAccess` з роллю `owner` (джерело правді IAM).
 
 **idempotency_keys (IdempotencyKey)**
 * user_id — ідентифікатор користувача (у цій таблиці без FK), частина складеного PK
@@ -84,8 +91,8 @@
 * id — PK
 * document_id — FK → Document
 * author_id — FK → User
-* paragraphs — JSON-знімок абзаців із позиціями, текстом, блоковим типом і
-  inline-діапазонами; чутливі дані
+* paragraphs — JSONB-масив знімків абзаців із полями `position`, `content`,
+  `format_type` та `inline_formats`; чутливі дані
 * created_at
 
 Знімок створюється після редагування, якщо минуло щонайменше 5 хвилин
@@ -117,6 +124,7 @@
 * Document 1 — N AccessRequest — документ може мати багато запитів на доступ.
 * User 1 — N AccessRequest — користувач може створювати запити на доступ.
 * Document 1 — N DocumentVersion — документ має історію версій.
+* Document 1 — N PendingInvitation — документ може мати очікувані запрошення за email.
 * User 1 — N CalendarEvent — користувач створює події.
 * Document 0..1 — N CalendarEvent — документ може бути прив'язаний до подій.
 * CalendarEvent 1 — N EventParticipant — подія має учасників.
@@ -130,8 +138,9 @@
 * User.password_hash
 * Session.token_hash
 * UnlockToken.token_hash
+* PendingInvitation.email
 * Paragraph.content
-* DocumentVersion.content_snapshot
+* DocumentVersion.paragraphs
 * дані про права доступу та участь користувачів у документах і подіях.
 
 **PS: This document was made with Gemini and ChatGPT's assistance and reviewed by Daria Karnauh and Olha Marushchenko**

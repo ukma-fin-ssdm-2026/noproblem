@@ -85,7 +85,7 @@ pytest
 
 **Щодня:** запущений Docker Desktop і `docker compose up -d`; після `git pull` з новими міграціями — `python -m src.db.migrate`.
 
-**Міграції.** Схема описана SQL-файлами в [`src/db/migrations/`](./src/db/migrations/). Застосований файл не редагують — для змін додають новий із наступним номером. Номери закріплені за модулями: `001` IAM, `002` документи, `003` запити на доступ, `004` календар, `005–006` версії документа, `007` блоковий формат абзацу, `008` inline-форматування; далі — наступний вільний.
+**Міграції.** Схема описана SQL-файлами в [`src/db/migrations/`](./src/db/migrations/). Застосований файл не редагують — для змін додають новий із наступним номером. Номери закріплені за модулями: `001` IAM, `002` документи, `003` запити на доступ, `004` календар, `005–006` версії документа, `007` блоковий формат абзацу, `008` inline-форматування, `009` очікувані запрошення незареєстрованих користувачів.
 
 **Скидання бази.** `docker compose down` зупиняє базу (дані зберігаються), `docker compose down -v` стирає всі дані. Пароль і базу `notely_test` Docker створює лише під час першого запуску з порожнім томом: якщо змінили пароль (`python scripts/create_env.py --force`), виконайте `docker compose down -v`, а потім `docker compose up -d`.
 
@@ -156,12 +156,13 @@ uv pip compile requirements-dev.txt --universal --python-version 3.12 --generate
 - [Високорівневий дизайн](./docs/architecture/high-level-design.md)
 - [Архітектурна матриця простежуваності](./docs/architecture/traceability-matrix.md)
 - [Модель даних](./docs/architecture/data-model.md)
-- [STRIDE-модель загроз](./docs/architecture/threat-model.md)
 - [Протокол спільного редагування (WebSocket)](./docs/architecture/collab-protocol.md)
+- [STRIDE-модель загроз](./docs/architecture/threat-model.md)
 - ADR:
   - [ADR-001: розв'язання конфліктів редагування](./docs/architecture/decisions/ADR-001-conflict-resolution.md)
   - [ADR-002: вибір бази даних](./docs/architecture/decisions/ADR-002-database-choice.md)
   - [ADR-003: архітектурний стиль](./docs/architecture/decisions/ADR-003-architecture-style.md)
+  - [ADR-004: форматування абзаців і збереження inline-формату](./docs/architecture/decisions/ADR-004-paragraph-format-storage.md)
 - UML:
   - [Компонентна діаграма](./docs/architecture/uml/component_diagram.puml)
   - [Діаграма послідовності](./docs/architecture/uml/sequence_diagram.puml)
@@ -173,6 +174,7 @@ uv pip compile requirements-dev.txt --universal --python-version 3.12 --generate
 
 - [Проєктування API](./docs/api/api-design.md)
 - [Специфікація OpenAPI](./docs/api/openapi-generated.yaml)
+- [Контракт фронтенду з API](./docs/frontend/api-contract.md)
 - [Атрибути якості API](./docs/api/quality-attributes.md)
 - [Звіт валідації кінцевих точок](./docs/api/validation-report.md)
 

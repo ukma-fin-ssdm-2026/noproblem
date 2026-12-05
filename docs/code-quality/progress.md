@@ -10,13 +10,14 @@
 | **IAM: ролі Owner / Editor / Guest** (FR-040–FR-043, FR-057) | ✅ Працює, покрито тестами | `src/iam/access.py`, `src/api/access.py` |
 | IAM: режим «За посиланням» і запити на доступ (подати, переглянути свої, схвалити, відхилити) | ✅ Працює, покрито тестами | `src/iam/access.py`, `src/api/access.py`, міграція `003_access_requests.sql` |
 | IAM: запити Guest на підвищення ролі до Editor (FR-053–FR-056) | ✅ Працює, покрито тестами; Collab дізнається про нову роль через `AccessEvents` | `src/iam/access.py`, `src/api/access.py` |
-| IAM: запрошення незареєстрованих користувачів (FR-007) | ⏳ Не реалізовано; `frontend/invitation.html` — лише макет | — |
+| IAM: запрошення незареєстрованих користувачів (FR-007) | ✅ Працює: власник зберігє очікуване запрошення за email, після реєстрації доступ автоматично перетворюється на роль документа | `src/iam/access.py`, `src/iam/models.py`, `src/iam/adapters.py`, `src/iam/postgres.py`, `src/api/access.py`, міграція `009_pending_invitations.sql`, `frontend/invitation.html` |
 | **Документи: створення, перейменування, кошик, відновлення, абзаци** | ✅ Окремий модуль із перевіркою прав, дані в PostgreSQL | `src/documents/`, `src/api/documents.py` |
-| **Форматування** (FR-033–FR-039, ADR-004): тип абзацу (H1, списки, цитата), жирний і курсив | ✅ Працює, покрито серверними й клієнтськими тестами | `src/documents/`, `frontend/js/core/paragraph-format.mjs`, `frontend/js/core/inline-formats.mjs`; міграції `007`, `008` |
+| **Форматування** (FR-034–FR-039, ADR-004): тип абзацу (H1, списки, цитата) | ✅ Працює, покрито серверними й клієнтськими тестами | `src/documents/`, `frontend/js/core/paragraph-format.mjs`; міграції `007`, `008` |
+| Жирний і курсив усередині абзацу (FR-033) | ⚠️ Свідоме обмеження: повна реалізація інтерактивного редактора перенесена на наступну версію; рішення зафіксовано в ADR-004 | [ADR-004](../architecture/decisions/ADR-004-paragraph-format-storage.md) |
 | **Історія версій** (FR-030–FR-032): знімки, список, перегляд, відновлення | ✅ Працює, покрито тестами; відновлення атомарне, при чужому блокуванні — 409 | `src/documents/service.py`, `src/api/documents.py`; міграції `005`, `006` |
 | **Пошук** за назвою та текстом абзаців з урахуванням прав | ✅ Працює, покрито тестами і Locust-тестом NFR-PERF-005 | `src/search/`, `src/api/search.py` |
 | **Календар подій**: події, учасники, прив'язка документа | ✅ Працює, покрито тестами | `src/calendar_events/`, `src/api/calendar.py`, міграція `004_calendar_events.sql` |
-| **PostgreSQL** (ADR-002): адаптери портів і SQL-міграції | ✅ Працює; без `DATABASE_URL` застосунок переходить на сховища в пам'яті | `src/db/`, `src/*/postgres.py`, `src/db/migrations/001–008`; застосувати: `python -m src.db.migrate` |
+| **PostgreSQL** (ADR-002): адаптери портів і SQL-міграції | ✅ Працює; без `DATABASE_URL` застосунок переходить на сховища в пам'яті | `src/db/`, `src/*/postgres.py`, `src/db/migrations/001–009`; застосувати: `python -m src.db.migrate` |
 | Шлюз: перевірка токена (I-02) | ✅ Для всіх маршрутів, крім реєстрації та входу | `src/api/security.py` |
 | Метрики Prometheus і дашборд Grafana | ✅ Працює | `src/api/metrics.py`, `monitoring/` |
 | Шлюз: ліміти запитів за IP | ✅ Вхід і реєстрація — 10 запитів з IP за 60 с, далі 429 з `Retry-After` | `src/api/rate_limit.py`, `tests/api/test_rate_limit.py` |
@@ -24,7 +25,7 @@
 | **Collab**: WebSocket, блокування абзаців (ADR-001), живі правки, курсори, присутність | ✅ Працює, покрито тестами (зокрема NFR-PERF-006); протокол — `docs/architecture/collab-protocol.md` | `src/collab/`; клієнт — `frontend/js/core/collab-client.js`, `collab-cursors.js`, `paragraph-locks.js` |
 | Вебклієнт (інтерфейс користувача) | ✅ Вхід і реєстрація, робочий простір із пошуком, документ (автозбереження, спільне редагування, форматування, історія версій, доступ), кошик, календар; 32 Node-тести клієнтської логіки | `frontend/`; тести — `node --test frontend/js/core/*.test.mjs` |
 
-На момент Лаб 5 робочим компонентом був лише **IAM** (автентифікація й ролі). Зараз наскрізно, від вебклієнта до PostgreSQL, працюють усі компоненти, крім запрошень незареєстрованих користувачів (FR-007) і надсилання справжніх листів (SMTP).
+На момент Лаб 5 робочим компонентом був лише **IAM** (автентифікація й ролі). Зараз наскрізно, від вебклієнта до PostgreSQL, працюють усі компоненти; справжня пошта SMTP і повна підтримка FR-033 залишені як свідомі обмеження.
 
 ## Мінімальний робочий прототип (до Лаб 6)
 
@@ -83,7 +84,7 @@ tests/
 | FR-002 конкретна причина відмови | `EmailAlreadyRegisteredError` → 409, `PasswordTooShortError` → 422 з текстом | `test_short_password_gives_specific_message`, `test_taken_email_gives_409` |
 | FR-003 вхід і сесія з токеном | `AuthService.login`, `_issue_session` | `TestLogin` |
 | FR-004 узагальнене «Невірний email або пароль» | один `InvalidCredentialsError` для всіх причин | `test_any_failure_is_the_same_generic_error`, `test_unknown_email_is_indistinguishable` |
-| FR-005 / NFR-SEC-003 блокування 5 спроб / 15 хв, розблокування за листом | `User.with_failed_login`, `LockoutPolicy`, `AuthService.unlock_account` | `TestLockout`, `TestUnlockByEmail`, `test_lockout_gives_423_with_retry_after` |
+| FR-005 / NFR-SEC-003 блокування 5 спроб / 15 хв, розблокування за листом | `User.with_failed_login`, `LockoutPolicy`, `AuthService.unlock_account`; реальна SMTP-доставка — свідоме обмеження, листи записуються журналом | `TestLockout`, `TestUnlockByEmail`, `test_lockout_gives_423_with_retry_after` |
 | FR-006 вихід інвалідує токен ≤ 1 с | `AuthService.logout`: видалення сесії на сервері | `test_logout_invalidates_token_immediately`, `test_logout_then_token_is_rejected` |
 | I-02 Шлюз → IAM | `security.py`, `AuthService.verify_session` | `TestProtectedRoutes` |
 | I-19 збій пошти не маскується | `_send_unlock_email`: запис `unlock_email_failed` у журнал безпеки | `test_mail_failure_does_not_cancel_lock` |
@@ -117,8 +118,9 @@ tests/
 Стан на 04.12.2026:
 
 - Сховища в пам'яті лишилися лише для тестів і запуску без `DATABASE_URL`; з базою дані зберігаються в PostgreSQL.
-- Доступ можна надати лише вже зареєстрованому користувачу; запрошення за email для нових користувачів (FR-007) не реалізовано.
-- Листи для розблокування не надсилаються: без SMTP `LoggingEmailSender` лише фіксує в журналі, що лист не надіслано.
+- Запрошення незареєстрованих користувачів (FR-007) реалізовано через очікуваний запис у сховищі та автоматичне надання доступу після реєстрації.
+- Справжня пошта (I-19 та FR-005/FR-007) не підключена до SMTP: листи видаються лише через `LoggingEmailSender`; це свідоме обмеження та не вважається помилкою реалізації.
+- Жирний і курсив усередині абзацу (FR-033) позначені свідомим обмеженням із рішенням у [ADR-004](../architecture/decisions/ADR-004-paragraph-format-storage.md).
 - Демо-документ з `id=1` прибрано: після захисту маршрутів у нього не було б власника.
 
 ## Як запустити
@@ -140,10 +142,10 @@ uvicorn src.api.main:app --reload --port 3000
 
 ## Наступні кроки
 
-Після здачі лишаються:
+Після здачі лишаються як явно задокументовані обмеження:
 
-1. **Запрошення незареєстрованих користувачів (FR-007).**
-2. **SMTP:** адаптер `EmailSender` із STARTTLS замість `LoggingEmailSender`.
+1. **FR-033:** повна інтерактивна підтримка жирного й курсиву усередині абзацу замість поточної моделі тексту.
+2. **SMTP:** адаптер `EmailSender` із STARTTLS замість `LoggingEmailSender` для листів розблокування та запрошень.
 3. **Ліміт частоти повідомлень WebSocket на сервері** (зараз її стримує лише клієнт).
 4. **Вимірювання NFR-PERF-001** сценарієм `loadtests/browser_performance.js`.
 
