@@ -8,6 +8,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -25,6 +29,29 @@ from tests.collab.helpers import (
 )
 
 # -- Авторизація -----------------------------------------------------------
+
+
+@contextmanager
+def joined_editors(
+    client: TestClient,
+    olena: Headers,
+    petro: Headers,
+    document_id: int,
+) -> Iterator[tuple[Any, Any]]:
+    share(client, olena, document_id, "petro@example.com", "editor")
+    with joined(client, document_id, olena) as ws_olena:
+        with joined(client, document_id, petro) as ws_petro:
+            ws_olena.receive_json()
+            yield ws_olena, ws_petro
+
+
+def acquire_lock(ws: Any, paragraph_id: int, peer: Any = None) -> dict:
+    ws.send_json({"type": "lock.acquire", "paragraph_id": paragraph_id})
+    granted = ws.receive_json()
+    changed = ws.receive_json()
+    if peer is not None:
+        assert peer.receive_json() == changed
+    return {"granted": granted, "changed": changed}
 
 
 def test_invalid_token_closes_with_4401(
@@ -200,24 +227,18 @@ def test_acquire_grants_lock_and_notifies_everyone(
     document_id: int,
     paragraph_id: int,
 ) -> None:
-    share(client, olena, document_id, "petro@example.com", "editor")
-    with joined(client, document_id, olena) as ws_olena:
-        with joined(client, document_id, petro) as ws_petro:
-            ws_olena.receive_json()  # presence: joined
-            ws_olena.send_json(
-                {"type": "lock.acquire", "paragraph_id": paragraph_id}
-            )
-            changed = {
-                "type": "lock.changed",
-                "paragraph_id": paragraph_id,
-                "user_id": user_id(client, olena),
-            }
-            assert ws_olena.receive_json() == {
-                "type": "lock.granted",
-                "paragraph_id": paragraph_id,
-            }
-            assert ws_olena.receive_json() == changed
-            assert ws_petro.receive_json() == changed
+    with joined_editors(client, olena, petro, document_id) as pair:
+        ws_olena, ws_petro = pair
+        acquired = acquire_lock(ws_olena, paragraph_id, ws_petro)
+        assert acquired["granted"] == {
+            "type": "lock.granted",
+            "paragraph_id": paragraph_id,
+        }
+        assert acquired["changed"] == {
+            "type": "lock.changed",
+            "paragraph_id": paragraph_id,
+            "user_id": user_id(client, olena),
+        }
 
 
 def test_repeated_acquire_is_granted_without_new_broadcast(
@@ -338,35 +359,28 @@ def test_edit_from_lock_holder_reaches_others_only(
     document_id: int,
     paragraph_id: int,
 ) -> None:
-    share(client, olena, document_id, "petro@example.com", "editor")
-    with joined(client, document_id, olena) as ws_olena:
-        with joined(client, document_id, petro) as ws_petro:
-            ws_olena.receive_json()  # presence: joined
-            ws_olena.send_json(
-                {"type": "lock.acquire", "paragraph_id": paragraph_id}
-            )
-            ws_olena.receive_json()  # lock.granted
-            ws_olena.receive_json()  # lock.changed
-            ws_petro.receive_json()  # lock.changed
+    with joined_editors(client, olena, petro, document_id) as pair:
+        ws_olena, ws_petro = pair
+        acquire_lock(ws_olena, paragraph_id, ws_petro)
 
-            ws_olena.send_json(
-                {
-                    "type": "paragraph.edit",
-                    "paragraph_id": paragraph_id,
-                    "content": "Новий текст",
-                    "inline_formats": [],
-                }
-            )
-            assert ws_petro.receive_json() == {
-                "type": "paragraph.updated",
+        ws_olena.send_json(
+            {
+                "type": "paragraph.edit",
                 "paragraph_id": paragraph_id,
                 "content": "Новий текст",
                 "inline_formats": [],
-                "author_id": user_id(client, olena),
             }
-            # Автор свою зміну назад не отримує: наступне — pong.
-            ws_olena.send_json({"type": "ping"})
-            assert ws_olena.receive_json() == {"type": "pong"}
+        )
+        assert ws_petro.receive_json() == {
+            "type": "paragraph.updated",
+            "paragraph_id": paragraph_id,
+            "content": "Новий текст",
+            "inline_formats": [],
+            "author_id": user_id(client, olena),
+        }
+        # Автор свою зміну назад не отримує: наступне — pong.
+        ws_olena.send_json({"type": "ping"})
+        assert ws_olena.receive_json() == {"type": "pong"}
 
 
 def test_edit_broadcasts_validated_inline_formats(
@@ -376,36 +390,28 @@ def test_edit_broadcasts_validated_inline_formats(
     document_id: int,
     paragraph_id: int,
 ) -> None:
-    share(client, olena, document_id, "petro@example.com", "editor")
-    with joined(client, document_id, olena) as ws_olena:
-        with joined(client, document_id, petro) as ws_petro:
-            ws_olena.receive_json()
-            ws_olena.send_json(
-                {"type": "lock.acquire", "paragraph_id": paragraph_id}
-            )
-            ws_olena.receive_json()
-            ws_olena.receive_json()
-            ws_petro.receive_json()
-
-            ws_olena.send_json(
-                {
-                    "type": "paragraph.edit",
-                    "paragraph_id": paragraph_id,
-                    "content": "Кіт 🐈",
-                    "inline_formats": [
-                        {"start": 0, "end": 3, "mark": "bold"},
-                        {"start": 4, "end": 5, "mark": "italic"},
-                    ],
-                }
-            )
-            update = ws_petro.receive_json()
-            assert update["type"] == "paragraph.updated"
-            assert update["content"] == "Кіт 🐈"
-            assert update["inline_formats"] == [
-                {"start": 0, "end": 3, "mark": "bold"},
-                {"start": 4, "end": 5, "mark": "italic"},
-            ]
-            assert "format_type" not in update
+    with joined_editors(client, olena, petro, document_id) as pair:
+        ws_olena, ws_petro = pair
+        acquire_lock(ws_olena, paragraph_id, ws_petro)
+        ws_olena.send_json(
+            {
+                "type": "paragraph.edit",
+                "paragraph_id": paragraph_id,
+                "content": "Кіт 🐈",
+                "inline_formats": [
+                    {"start": 0, "end": 3, "mark": "bold"},
+                    {"start": 4, "end": 5, "mark": "italic"},
+                ],
+            }
+        )
+        update = ws_petro.receive_json()
+        assert update["type"] == "paragraph.updated"
+        assert update["content"] == "Кіт 🐈"
+        assert update["inline_formats"] == [
+            {"start": 0, "end": 3, "mark": "bold"},
+            {"start": 4, "end": 5, "mark": "italic"},
+        ]
+        assert "format_type" not in update
 
 
 def test_old_client_cannot_broadcast_text_for_formatted_paragraph(
@@ -415,7 +421,6 @@ def test_old_client_cannot_broadcast_text_for_formatted_paragraph(
     document_id: int,
     paragraph_id: int,
 ) -> None:
-    share(client, olena, document_id, "petro@example.com", "editor")
     response = client.patch(
         f"{API}/documents/{document_id}/paragraphs/{paragraph_id}",
         json={"inline_formats": [{"start": 0, "end": 1, "mark": "bold"}]},
@@ -423,25 +428,19 @@ def test_old_client_cannot_broadcast_text_for_formatted_paragraph(
     )
     assert response.status_code == 200
 
-    with joined(client, document_id, olena) as ws_olena:
-        with joined(client, document_id, petro) as ws_petro:
-            ws_olena.receive_json()
-            ws_olena.send_json(
-                {"type": "lock.acquire", "paragraph_id": paragraph_id}
-            )
-            ws_olena.receive_json()
-            ws_olena.receive_json()
-            ws_petro.receive_json()
-            ws_olena.send_json(
-                {
-                    "type": "paragraph.edit",
-                    "paragraph_id": paragraph_id,
-                    "content": "Застарілий текст",
-                }
-            )
-            assert ws_olena.receive_json()["code"] == "inline_formats_required"
-            ws_petro.send_json({"type": "ping"})
-            assert ws_petro.receive_json() == {"type": "pong"}
+    with joined_editors(client, olena, petro, document_id) as pair:
+        ws_olena, ws_petro = pair
+        acquire_lock(ws_olena, paragraph_id, ws_petro)
+        ws_olena.send_json(
+            {
+                "type": "paragraph.edit",
+                "paragraph_id": paragraph_id,
+                "content": "Застарілий текст",
+            }
+        )
+        assert ws_olena.receive_json()["code"] == "inline_formats_required"
+        ws_petro.send_json({"type": "ping"})
+        assert ws_petro.receive_json() == {"type": "pong"}
 
 
 def test_edit_without_lock_is_rejected(
@@ -487,22 +486,19 @@ def test_cursor_reaches_others_but_not_author(
     document_id: int,
     paragraph_id: int,
 ) -> None:
-    share(client, olena, document_id, "petro@example.com", "editor")
-    with joined(client, document_id, olena) as ws_olena:
-        with joined(client, document_id, petro) as ws_petro:
-            ws_olena.receive_json()  # presence: joined
-            ws_olena.send_json(
-                {"type": "cursor", "paragraph_id": paragraph_id, "offset": 3}
-            )
-            assert ws_petro.receive_json() == {
-                "type": "cursor",
-                "user_id": user_id(client, olena),
-                "paragraph_id": paragraph_id,
-                "offset": 3,
-            }
-            # Автор свій курсор назад не отримує: наступне — pong.
-            ws_olena.send_json({"type": "ping"})
-            assert ws_olena.receive_json() == {"type": "pong"}
+    with joined_editors(client, olena, petro, document_id) as pair:
+        ws_olena, ws_petro = pair
+        ws_olena.send_json(
+            {"type": "cursor", "paragraph_id": paragraph_id, "offset": 3}
+        )
+        assert ws_petro.receive_json() == {
+            "type": "cursor",
+            "user_id": user_id(client, olena),
+            "paragraph_id": paragraph_id,
+            "offset": 3,
+        }
+        ws_olena.send_json({"type": "ping"})
+        assert ws_olena.receive_json() == {"type": "pong"}
 
 
 def test_cursor_without_paragraph_means_focus_left(
