@@ -1,5 +1,8 @@
 import { unlockAccount } from "../api/auth.js";
 import { ApiError } from "../api/client.js";
+import { mountAuthAside } from "../core/auth-shell.js";
+
+mountAuthAside("../");
 
 const statusRegion = document.querySelector("#unlock-status");
 const heading = document.querySelector("#unlock-title");

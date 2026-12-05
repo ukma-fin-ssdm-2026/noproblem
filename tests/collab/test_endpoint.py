@@ -15,6 +15,7 @@ from src.collab import endpoint
 from tests.api.helpers import API
 from tests.collab.helpers import (
     Headers,
+    auth_close_code,
     close_code,
     joined,
     share,
@@ -29,9 +30,7 @@ from tests.collab.helpers import (
 def test_invalid_token_closes_with_4401(
     client: TestClient, document_id: int
 ) -> None:
-    with client.websocket_connect(ws_url(document_id)) as ws:
-        ws.send_json({"type": "auth", "token": "не-токен"})
-        assert close_code(ws) == 4401
+    assert auth_close_code(client, document_id, "не-токен") == 4401
 
 
 @pytest.mark.parametrize(
@@ -66,18 +65,14 @@ def test_no_auth_in_time_closes_with_4401(
 def test_foreign_document_closes_with_4403(
     client: TestClient, document_id: int, petro: Headers
 ) -> None:
-    with client.websocket_connect(ws_url(document_id)) as ws:
-        ws.send_json({"type": "auth", "token": token(petro)})
-        assert close_code(ws) == 4403
+    assert auth_close_code(client, document_id, token(petro)) == 4403
 
 
 def test_unknown_document_closes_with_4403(
     client: TestClient, olena: Headers
 ) -> None:
     """Як і в REST: не видаємо, що документа не існує."""
-    with client.websocket_connect(ws_url(999)) as ws:
-        ws.send_json({"type": "auth", "token": token(olena)})
-        assert close_code(ws) == 4403
+    assert auth_close_code(client, 999, token(olena)) == 4403
 
 
 def test_trashed_document_closes_with_4404(
@@ -85,9 +80,7 @@ def test_trashed_document_closes_with_4404(
 ) -> None:
     response = client.delete(f"{API}/documents/{document_id}", headers=olena)
     assert response.status_code == 204
-    with client.websocket_connect(ws_url(document_id)) as ws:
-        ws.send_json({"type": "auth", "token": token(olena)})
-        assert close_code(ws) == 4404
+    assert auth_close_code(client, document_id, token(olena)) == 4404
 
 
 def test_disconnect_before_auth_leaves_no_trace(

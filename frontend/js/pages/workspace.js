@@ -5,10 +5,26 @@ import {
   renameDocument,
   searchDocuments,
 } from "../api/documents.js";
-import { ApiError } from "../api/client.js";
 import { createDocumentRow } from "../core/document-list.js";
 import { requireAuthenticatedUser } from "../core/guard.js";
-import { setProfile, setupLogout, showToast } from "../core/app-shell.js";
+import {
+  mountAppProfile,
+  mountAppSidebar,
+  setProfile,
+  setupLogout,
+  showToast,
+} from "../core/app-shell.js";
+import {
+  bindDialogClosures,
+  countLabel,
+  errorMessage,
+  hidePageError,
+  setLoading,
+  showPageError,
+} from "../core/page-state.js";
+
+mountAppSidebar("documents");
+mountAppProfile();
 
 const DEBOUNCE_MS = 300;
 const SEARCH_MIN_LENGTH = 2;
@@ -62,16 +78,12 @@ elements.search.addEventListener("blur", onSearchBlur);
 elements.renameForm.addEventListener("submit", handleRename);
 elements.renameInput.addEventListener("input", clearRenameError);
 elements.trashConfirm.addEventListener("click", confirmMoveToTrash);
-document.querySelectorAll("[data-dialog-close]").forEach((button) => {
-  button.addEventListener("click", () => {
-    document.getElementById(button.dataset.dialogClose).close();
-  });
-});
+bindDialogClosures();
 
 void initialize();
 
 async function initialize() {
-  hidePageError();
+  hidePageError(elements);
   try {
     const user = await requireAuthenticatedUser();
     if (!user) {
@@ -85,7 +97,7 @@ async function initialize() {
       onSearchInput();
     }
   } catch (error) {
-    showPageError(errorMessage(error, "Не вдалося завантажити робочий простір."));
+    showPageError(elements, errorMessage(error, "Не вдалося завантажити робочий простір."));
     retryAction = initialize;
   }
 }
@@ -93,7 +105,7 @@ async function initialize() {
 async function handleCreate() {
   resetSearchToDocuments();
   setCreateBusy(true);
-  hidePageError();
+  hidePageError(elements);
   try {
     await createDocument("", crypto.randomUUID());
     await loadFirstPage();
@@ -106,7 +118,7 @@ async function handleCreate() {
 }
 
 async function loadFirstPage() {
-  hidePageError();
+  hidePageError(elements);
   setListLoading(true);
   elements.list.replaceChildren();
   elements.empty.hidden = true;
@@ -122,7 +134,7 @@ async function loadFirstPage() {
     elements.loadMore.hidden = !hasMoreDocuments;
     retryAction = loadFirstPage;
   } catch (error) {
-    showPageError(errorMessage(error, "Не вдалося завантажити документи."));
+    showPageError(elements, errorMessage(error, "Не вдалося завантажити документи."));
     retryAction = loadFirstPage;
   } finally {
     setListLoading(false);
@@ -135,7 +147,7 @@ async function loadNextPage() {
   }
   elements.loadMore.disabled = true;
   elements.loadMore.classList.add("button--loading");
-  hidePageError();
+  hidePageError(elements);
   try {
     const page = await listDocuments({ offset: currentOffset });
     currentOffset = page.pagination.offset + page.documents.length;
@@ -145,7 +157,7 @@ async function loadNextPage() {
     elements.count.textContent = countLabel(totalDocuments);
     elements.loadMore.hidden = !hasMoreDocuments;
   } catch (error) {
-    showPageError(errorMessage(error, "Не вдалося завантажити наступну сторінку."));
+    showPageError(elements, errorMessage(error, "Не вдалося завантажити наступну сторінку."));
     retryAction = loadNextPage;
   } finally {
     elements.loadMore.disabled = false;
@@ -240,7 +252,7 @@ function onSearchInput() {
   elements.searchLoading.hidden = true;
   elements.searchStart.hidden = true;
   elements.searchHint.textContent = "";
-  hidePageError();
+  hidePageError(elements);
   clearTimeout(pendingSearchTimer);
   currentSearchController?.abort();
 
@@ -291,13 +303,13 @@ async function runSearch(query) {
     elements.searchHint.textContent = results.length
       ? `Знайдено результатів: ${countLabel(results.length)}.`
       : "";
-    hidePageError();
+    hidePageError(elements);
   } catch (error) {
     if (controller.signal.aborted) {
       return;
     }
     elements.searchLoading.hidden = true;
-    showPageError(errorMessage(error, "Не вдалося виконати пошук."));
+    showPageError(elements, errorMessage(error, "Не вдалося виконати пошук."));
     retryAction = () => runSearch(query);
   }
 }
@@ -357,8 +369,7 @@ function resetSearchToDocuments() {
 }
 
 function setListLoading(isLoading) {
-  elements.loading.hidden = !isLoading;
-  elements.loading.setAttribute("aria-busy", String(isLoading));
+  setLoading(elements.loading, isLoading);
 }
 
 function setCreateBusy(isBusy) {
@@ -390,23 +401,6 @@ function clearRenameError() {
   elements.renameInput.removeAttribute("aria-describedby");
 }
 
-function showPageError(message) {
-  elements.errorMessage.textContent = message;
-  elements.error.hidden = false;
-}
-
-function hidePageError() {
-  elements.error.hidden = true;
-  elements.errorMessage.textContent = "";
-}
-
-function errorMessage(error, fallback) {
-  return error instanceof ApiError ? error.message : fallback;
-}
-
-function countLabel(count) {
-  return new Intl.NumberFormat("uk-UA").format(count);
-}
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

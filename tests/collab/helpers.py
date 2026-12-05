@@ -59,6 +59,17 @@ def close_code(ws: Any) -> int:
     return closed.value.code
 
 
+def auth_close_code(
+    client: TestClient,
+    document_id: int,
+    auth_token: str,
+) -> int:
+    """Відкриває WS, надсилає auth-токен і повертає код закриття."""
+    with client.websocket_connect(ws_url(document_id)) as ws:
+        ws.send_json({"type": "auth", "token": auth_token})
+        return close_code(ws)
+
+
 def user_id(client: TestClient, who: Headers) -> str:
     return client.get(f"{API}/auth/me", headers=who).json()["id"]
 

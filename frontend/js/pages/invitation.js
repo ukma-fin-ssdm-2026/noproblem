@@ -1,3 +1,7 @@
+import { mountAuthAside } from "../core/auth-shell.js";
+
+mountAuthAside();
+
 const params = new URLSearchParams(location.search);
 const rawDocumentId = params.get("document_id");
 const rawEmail = params.get("email");

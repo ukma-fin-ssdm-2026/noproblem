@@ -1,5 +1,8 @@
 import { register } from "../api/auth.js";
 import { bindAuthForm, preparePublicAuthPage } from "../core/auth-form.js";
+import { mountAuthAside } from "../core/auth-shell.js";
+
+mountAuthAside();
 
 const form = document.querySelector("#register-form");
 const statusRegion = document.querySelector("#session-status");

@@ -1,8 +1,25 @@
 import { listTrash, restoreDocument } from "../api/documents.js";
-import { ApiError } from "../api/client.js";
 import { createDocumentRow } from "../core/document-list.js";
 import { requireAuthenticatedUser } from "../core/guard.js";
-import { setProfile, setupLogout, showToast } from "../core/app-shell.js";
+import { ApiError } from "../api/client.js";
+import {
+  mountAppProfile,
+  mountAppSidebar,
+  setProfile,
+  setupLogout,
+  showToast,
+} from "../core/app-shell.js";
+import {
+  bindDialogClosures,
+  countLabel,
+  errorMessage,
+  hidePageError,
+  setLoading,
+  showPageError,
+} from "../core/page-state.js";
+
+mountAppSidebar("trash");
+mountAppProfile();
 
 const elements = {
   count: document.querySelector("#document-count"),
@@ -27,16 +44,12 @@ let retryAction = loadFirstPage;
 elements.retry.addEventListener("click", () => retryAction());
 elements.loadMore.addEventListener("click", loadNextPage);
 elements.confirm.addEventListener("click", confirmRestore);
-document.querySelectorAll("[data-dialog-close]").forEach((button) => {
-  button.addEventListener("click", () => {
-    document.getElementById(button.dataset.dialogClose).close();
-  });
-});
+bindDialogClosures();
 
 void initialize();
 
 async function initialize() {
-  hidePageError();
+  hidePageError(elements);
   try {
     const user = await requireAuthenticatedUser();
     if (!user) {
@@ -46,14 +59,14 @@ async function initialize() {
     setupLogout((message) => showToast(message, true));
     await loadFirstPage();
   } catch (error) {
-    showPageError(errorMessage(error, "Не вдалося завантажити кошик."));
+    showPageError(elements, errorMessage(error, "Не вдалося завантажити кошик."));
     retryAction = initialize;
   }
 }
 
 async function loadFirstPage() {
-  hidePageError();
-  setLoading(true);
+  hidePageError(elements);
+  setLoading(elements.loading, true);
   elements.list.replaceChildren();
   elements.empty.hidden = true;
   elements.noOwner.hidden = true;
@@ -72,11 +85,11 @@ async function loadFirstPage() {
       elements.noOwner.hidden = false;
       elements.count.textContent = "";
     } else {
-      showPageError(errorMessage(error, "Не вдалося завантажити кошик."));
+      showPageError(elements, errorMessage(error, "Не вдалося завантажити кошик."));
       retryAction = loadFirstPage;
     }
   } finally {
-    setLoading(false);
+    setLoading(elements.loading, false);
   }
 }
 
@@ -86,7 +99,7 @@ async function loadNextPage() {
   }
   elements.loadMore.disabled = true;
   elements.loadMore.classList.add("button--loading");
-  hidePageError();
+  hidePageError(elements);
   try {
     const page = await listTrash({ offset: currentOffset });
     currentOffset = page.pagination.offset + page.documents.length;
@@ -95,7 +108,7 @@ async function loadNextPage() {
     elements.count.textContent = countLabel(page.pagination.total);
     elements.loadMore.hidden = !hasMoreDocuments;
   } catch (error) {
-    showPageError(errorMessage(error, "Не вдалося завантажити наступну сторінку."));
+    showPageError(elements, errorMessage(error, "Не вдалося завантажити наступну сторінку."));
     retryAction = loadNextPage;
   } finally {
     elements.loadMore.disabled = false;
@@ -146,27 +159,5 @@ async function confirmRestore() {
   }
 }
 
-function setLoading(isLoading) {
-  elements.loading.hidden = !isLoading;
-  elements.loading.setAttribute("aria-busy", String(isLoading));
-}
-
-function showPageError(message) {
-  elements.errorMessage.textContent = message;
-  elements.error.hidden = false;
-}
-
-function hidePageError() {
-  elements.error.hidden = true;
-  elements.errorMessage.textContent = "";
-}
-
-function errorMessage(error, fallback) {
-  return error instanceof ApiError ? error.message : fallback;
-}
-
-function countLabel(count) {
-  return new Intl.NumberFormat("uk-UA").format(count);
-}
 
 /*p.s. File was created by Copilot and reviewed by Olha Bidochka*/
