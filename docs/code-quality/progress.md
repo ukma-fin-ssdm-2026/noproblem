@@ -147,7 +147,6 @@ uvicorn src.api.main:app --reload --port 3000
 1. **FR-033:** повна інтерактивна підтримка жирного й курсиву усередині абзацу замість поточної моделі тексту.
 2. **SMTP:** адаптер `EmailSender` із STARTTLS замість `LoggingEmailSender` для листів розблокування та запрошень.
 3. **Ліміт частоти повідомлень WebSocket на сервері** (зараз її стримує лише клієнт).
-4. **Вимірювання NFR-PERF-001** сценарієм `loadtests/browser_performance.js`.
 
 ---
 *File was created by Claude. Reviewed by Kozynska Anastasia*
