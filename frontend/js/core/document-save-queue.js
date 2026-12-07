@@ -1,14 +1,19 @@
 /**
  * Debounces document writes, serializes writes per field, and retries failures.
+ * While the user keeps typing, a write still goes out no later than
+ * `maxWaitMs` after the first unsaved change (FR-027, NFR-REL-001: at least
+ * once every 5 seconds of active editing).
  */
 export class DocumentSaveQueue {
   /**
-   * @param {{onState: (state: string, error?: Error) => void, debounceMs?: number, retryMs?: number}} options
+   * @param {{onState: (state: string, error?: Error) => void, debounceMs?: number, retryMs?: number, maxWaitMs?: number, now?: () => number}} options
    */
-  constructor({ onState, debounceMs = 800, retryMs = 5000 }) {
+  constructor({ onState, debounceMs = 800, retryMs = 5000, maxWaitMs = 4000, now = () => Date.now() }) {
     this.onState = onState;
     this.debounceMs = debounceMs;
     this.retryMs = retryMs;
+    this.maxWaitMs = maxWaitMs;
+    this.now = now;
     this.entries = new Map();
     this.disabled = false;
   }
@@ -34,9 +39,25 @@ export class DocumentSaveQueue {
     entry.retryable = true;
     entry.validationMessage = "";
     entry.status = "pending";
+    if (entry.pendingSince === null) {
+      entry.pendingSince = this.now();
+    }
     this.clearTimer(entry);
     this.notify();
-    this.schedule(key, entry, this.debounceMs);
+    this.schedule(key, entry, this.nextDelay(entry));
+  }
+
+  /**
+   * Debounce delay, capped so the first unsaved change waits at most `maxWaitMs`.
+   * @param {{pendingSince: number|null}} entry
+   * @returns {number}
+   */
+  nextDelay(entry) {
+    if (entry.pendingSince === null) {
+      return this.debounceMs;
+    }
+    const untilMaxWait = entry.pendingSince + this.maxWaitMs - this.now();
+    return Math.max(0, Math.min(this.debounceMs, untilMaxWait));
   }
 
   /**
@@ -133,6 +154,7 @@ export class DocumentSaveQueue {
         validationMessage: "",
         status: "pending",
         retryable: true,
+        pendingSince: null,
       };
       this.entries.set(key, entry);
     }
@@ -169,6 +191,7 @@ export class DocumentSaveQueue {
 
     const version = entry.version;
     const value = entry.value;
+    entry.pendingSince = null;
     entry.inFlight = true;
     entry.status = "saving";
     this.notify();
