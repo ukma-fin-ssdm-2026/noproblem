@@ -217,8 +217,18 @@ uv pip compile requirements-dev.txt --universal --python-version 3.12 --generate
 | Lab05 | [Марущенко](./Labs/Lab05/video_marushchenko.txt), [Бідочка](./Labs/Lab05/video_bidochka.txt), [Козинська](./Labs/Lab05/video_kozynska.txt) |
 | Lab06 | [Марущенко](./Labs/Lab06/video_marushchenko.txt), [Бідочка](./Labs/Lab06/video_bidochka.txt), [Козинська](./Labs/Lab06/video_kozynska.txt) |
 | Lab07 | [Марущенко](./Labs/Lab07/video_marushchenko.txt), [Бідочка](./Labs/Lab07/video_bidochka.txt), [Козинська](./Labs/Lab07/video_kozynska.txt) |
+| Lab08 | [Марущенко](./Labs/Lab08/video_marushchenko.txt), [Бідочка](./Labs/Lab08/video_bidochka.txt), [Козинська](./Labs/Lab08/video_kozynska.txt) |
+| Lab09 | [Марущенко](./Labs/Lab09/video_marushchenko.txt), [Бідочка](./Labs/Lab09/video_bidochka.txt), [Козинська](./Labs/Lab09/video_kozynska.txt) |
+| Lab10 | [Марущенко](./Labs/Lab10/video_marushchenko.txt), [Бідочка](./Labs/Lab10/video_bidochka.txt), [Козинська](./Labs/Lab10/video_kozynska.txt) |
 
 ## [Loom-відео midterm](./Labs/midterm-presentation.txt)
+
+## Фінальна здача
+
+- [Фінальний звіт](./Labs/final-report.md)
+- [CHANGELOG](./CHANGELOG.md)
+- Рефлексії: [Козинська](./Labs/reflection_kozynska.md), [Бідочка](./Labs/reflection_bidochka.md), [Марущенко](./Labs/reflection_marushchenko.md)
+- [Відео про індивідуальний внесок (Бідочка)](./Labs/final_video_bidochka.txt)
 
 
 ### Склад команди
